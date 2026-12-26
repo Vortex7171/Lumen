@@ -118,10 +118,10 @@
     inputAvailable = false;
     audioAvailable = false;
     activeEncoder = "software";
-    video.muted = false;
+    video.muted = true;
     video.volume = 1;
     $('audio-mute-button').disabled = true;
-    $('audio-mute-button').textContent = 'Mute';
+    $('audio-mute-button').textContent = 'Enable audio';
     $('audio-volume').disabled = true;
     window.__joinedIceServers = [];
     lastBytes = 0;
@@ -212,6 +212,8 @@
       $('audio-mute-button').disabled = !audioAvailable;
       $('audio-volume').disabled = !audioAvailable;
       video.volume = Number($('audio-volume').value || 1);
+      video.muted = true;
+      $('audio-mute-button').textContent = 'Enable audio';
       const rtcConfig = { iceServers: message.ice_servers || [] };
       // Internet sessions can be pinned to TURN. LAN sessions intentionally remain direct.
       if (!rtcConfig.iceServers.length && window.__joinedIceServers) rtcConfig.iceServers = window.__joinedIceServers;
@@ -224,7 +226,7 @@
           remoteStream.addTrack(event.track);
         }
         video.srcObject = remoteStream;
-        video.muted = false;
+        video.muted = true;
         video.play().catch(() => {});
         placeholder.classList.add('hidden');
         status.textContent = message.audio_error
@@ -366,12 +368,12 @@
   $('stats-button').addEventListener('click', () => $('stats-panel').classList.toggle('hidden'));
   $('audio-mute-button').addEventListener('click', () => {
     video.muted = !video.muted;
-    $('audio-mute-button').textContent = video.muted ? 'Unmute' : 'Mute';
+    $('audio-mute-button').textContent = video.muted ? 'Enable audio' : 'Mute';
   });
   $('audio-volume').addEventListener('input', () => {
     video.volume = Number($('audio-volume').value);
     if (video.volume > 0) video.muted = false;
-    $('audio-mute-button').textContent = video.muted ? 'Unmute' : 'Mute';
+    $('audio-mute-button').textContent = video.muted ? 'Enable audio' : 'Mute';
   });
   controlToggle.addEventListener('change', () => {
     if (controlToggle.checked && !inputAvailable) {
