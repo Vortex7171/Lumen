@@ -55,7 +55,7 @@ def _ws_url(base: str, role: str, host_id: str) -> str:
 
 
 class HostRuntime:
-    def __init__(self, config: HostConfig) -> None:
+    def __init__(self, config: HostConfig, trust_store: DeviceTrustStore | None = None) -> None:
         self.config = config
         self.peers: dict[str, Any] = {}
         self.lock = asyncio.Lock()
@@ -263,9 +263,11 @@ def _apply_input(payload: dict[str, Any]) -> None:
         logger.debug("Remote input could not be applied on this desktop", exc_info=True)
 
 
-def create_host_app(config: HostConfig | None = None) -> FastAPI:
+def create_host_app(
+    config: HostConfig | None = None, trust_store: DeviceTrustStore | None = None
+) -> FastAPI:
     config = config or HostConfig.from_env()
-    runtime = HostRuntime(config)
+    runtime = HostRuntime(config, trust_store=trust_store)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

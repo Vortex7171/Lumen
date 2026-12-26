@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 from lumen.config import HostConfig
 from lumen.host import create_host_app
+from lumen.trust import DeviceTrustStore
 
 
 def make_config():
@@ -34,8 +35,8 @@ def test_local_pairing_rejects_wrong_code():
             assert socket.receive_json()["type"] == "error"
 
 
-def test_local_pairing_accepts_code_and_sends_offer(monkeypatch):
-    app = create_host_app(make_config())
+def test_local_pairing_accepts_code_and_sends_offer(monkeypatch, tmp_path):
+    app = create_host_app(make_config(), trust_store=DeviceTrustStore(tmp_path))
     runtime = app.state.runtime
 
     async def fake_start_peer(peer_id, send, ice_servers=None):
@@ -49,8 +50,16 @@ def test_local_pairing_accepts_code_and_sends_offer(monkeypatch):
     monkeypatch.setattr(runtime, "accept_answer", fake_accept_answer)
     with TestClient(app) as client:
         with client.websocket_connect("/ws/local") as socket:
-            socket.send_json({"access_code": "abcd-efgh-jklm"})
-            assert socket.receive_json()["type"] == "joined"
+            socket.send_json({
+                "access_code": "abcd-efgh-jklm",
+                "device_id": "viewer-device-01",
+                "device_name": "Test Viewer",
+            })
+            paired = socket.receive_json()
+            assert paired["type"] == "device_trusted"
+            assert len(paired["token"]) >= 32
+            joined = socket.receive_json()
+            assert joined["type"] == "joined"
             offer = socket.receive_json()
             assert offer["type"] == "offer"
             socket.send_json({"type": "answer", "sdp": "fake-answer"})

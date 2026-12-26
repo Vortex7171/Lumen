@@ -61,6 +61,34 @@ def new_access_code() -> str:
     return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
 
 
+def persisted_access_code() -> str:
+    configured = os.getenv("LUMEN_ACCESS_CODE", "").strip().upper()
+    if configured and _valid_pairing_code(configured):
+        return configured
+    path = user_config_dir() / "pairing-code"
+    try:
+        value = path.read_text(encoding="utf-8").strip().upper()
+        if _valid_pairing_code(value):
+            return value
+    except OSError:
+        pass
+    value = new_access_code()
+    try:
+        path.write_text(value + "\n", encoding="utf-8")
+        if os.name != "nt":
+            path.chmod(0o600)
+    except OSError:
+        pass
+    return value
+
+
+def _valid_pairing_code(value: str) -> bool:
+    if len(value) != 14 or value[4] != "-" or value[9] != "-":
+        return False
+    alphabet = set("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
+    return all(char in alphabet for char in value if char != "-")
+
+
 @dataclass(frozen=True)
 class HostConfig:
     bind: str = "0.0.0.0"
@@ -79,7 +107,7 @@ class HostConfig:
             "port": int(os.getenv("LUMEN_PORT", str(DEFAULT_HOST_PORT))),
             "name": os.getenv("LUMEN_NAME", machine_name()),
             "host_id": os.getenv("LUMEN_HOST_ID", persisted_host_id()),
-            "access_code": os.getenv("LUMEN_ACCESS_CODE", new_access_code()),
+            "access_code": persisted_access_code(),
             "relay_url": os.getenv("LUMEN_RELAY_URL") or None,
             "allow_input": os.getenv("LUMEN_ALLOW_INPUT", "0").lower() in {"1", "true", "yes"},
             "max_width": int(os.getenv("LUMEN_MAX_WIDTH", "1920")),

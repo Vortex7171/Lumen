@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import RelayConfig
 from .ice import ice_server_payload
 from .security import code_digest, normalize_code, valid_access_code, valid_host_id, new_peer_id, secure_equal
+from .trust import valid_device_id
 
 logger = logging.getLogger("lumen.relay")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -149,7 +150,7 @@ class RelayRuntime:
                 peer_id = str(packet.get("peer_id", ""))
                 async with self.lock:
                     client = self.clients.get(peer_id) if entry.active_peer == peer_id else None
-                if kind in {"offer", "error"} and client:
+                if kind in {"offer", "error", "device_trusted"} and client:
                     # Only bounded session-description messages are forwarded; the relay never sees media.
                     await client.send(packet)
                 elif kind == "peer_closed" and client:
@@ -182,24 +183,38 @@ class RelayRuntime:
                 return
             host_id = str(packet.get("host_id", ""))
             access_code = normalize_code(str(packet.get("access_code", "")))
+            device_token = str(packet.get("device_token", ""))
+            device_id = str(packet.get("device_id", ""))
+            device_name = str(packet.get("device_name", "Lumen device")).strip()[:64] or "Lumen device"
+            has_token = 32 <= len(device_token) <= 256
             if not self._allowed_join_attempt(address):
                 await websocket.send_json({"type": "error", "message": "Too many attempts. Try again in one minute."})
                 await websocket.close(code=1008)
                 return
-            if not valid_host_id(host_id) or not valid_access_code(access_code):
+            if (
+                not valid_host_id(host_id)
+                or not valid_device_id(device_id)
+                or not (has_token or valid_access_code(access_code))
+            ):
                 self._record_failed_join(address)
-                await websocket.send_json({"type": "error", "message": "Invalid host ID or access code."})
+                await websocket.send_json({"type": "error", "message": "Invalid host, device or pairing credentials."})
                 await websocket.close(code=1008)
                 return
             peer_id = new_peer_id()
             async with self.lock:
                 host = self.hosts.get(host_id)
-                supplied = code_digest(access_code, self.pepper)
-                if host is None or not secure_equal(host.access_digest, supplied):
+                if host is None:
                     self._record_failed_join(address)
-                    await websocket.send_json({"type": "error", "message": "Host not found or access code is incorrect."})
+                    await websocket.send_json({"type": "error", "message": "Host is offline or could not be found."})
                     await websocket.close(code=1008)
                     return
+                if not has_token:
+                    supplied = code_digest(access_code, self.pepper)
+                    if not secure_equal(host.access_digest, supplied):
+                        self._record_failed_join(address)
+                        await websocket.send_json({"type": "error", "message": "Host not found or pairing code is incorrect."})
+                        await websocket.close(code=1008)
+                        return
                 if host.active_peer:
                     await websocket.send_json({"type": "error", "message": "That computer is already in a session."})
                     await websocket.close(code=1013)
@@ -209,7 +224,15 @@ class RelayRuntime:
                 host.active_peer = peer_id
             ice_servers = ice_server_payload(self.config, f"{host_id}-{peer_id}")
             await websocket.send_json({"type": "joined", "host_name": host.name, "peer_id": peer_id, "ice_servers": ice_servers})
-            await host.send({"type": "peer_joined", "peer_id": peer_id, "ice_servers": ice_servers})
+            await host.send({
+                "type": "peer_joined",
+                "peer_id": peer_id,
+                "ice_servers": ice_servers,
+                "device_id": device_id,
+                "device_name": device_name,
+                "device_token": device_token if has_token else "",
+                "access_code": access_code if not has_token else "",
+            })
             logger.info("Client joined host %s", host_id)
             while True:
                 raw = await websocket.receive_text()

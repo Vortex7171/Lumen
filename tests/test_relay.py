@@ -35,7 +35,13 @@ def test_host_and_client_exchange_offer_answer_messages():
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json() == {"type": "registered", "host_id": HOST_ID}
             with client.websocket_connect("/v1/signal/client") as viewer:
-                viewer.send_json({"op": "join", "host_id": HOST_ID, "access_code": CODE})
+                viewer.send_json({
+                    "op": "join",
+                    "host_id": HOST_ID,
+                    "access_code": CODE,
+                    "device_id": "viewer-device-01",
+                    "device_name": "Test Viewer",
+                })
                 joined = viewer.receive_json()
                 assert joined["type"] == "joined"
                 assert joined["host_name"] == "Test PC"
@@ -43,6 +49,15 @@ def test_host_and_client_exchange_offer_answer_messages():
                 peer_joined = host.receive_json()
                 assert peer_joined["type"] == "peer_joined"
                 assert peer_joined["peer_id"] == joined["peer_id"]
+                assert peer_joined["device_id"] == "viewer-device-01"
+                assert peer_joined["device_name"] == "Test Viewer"
+                host.send_json({
+                    "type": "device_trusted",
+                    "peer_id": joined["peer_id"],
+                    "device_id": "viewer-device-01",
+                    "token": "trusted-token-for-test-device",
+                })
+                assert viewer.receive_json()["type"] == "device_trusted"
                 host.send_json({"type": "offer", "peer_id": joined["peer_id"], "sdp": "test-offer", "sdp_type": "offer"})
                 assert viewer.receive_json()["sdp"] == "test-offer"
                 viewer.send_json({"type": "answer", "sdp": "test-answer"})

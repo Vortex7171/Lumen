@@ -18,6 +18,9 @@ jobs:
           cache: pip
       - name: Install test dependencies
         run: python -m pip install -e ".[test]"
-      - run: ruff check run_host.py tests/test_run_host.py
-      - run: python -m compileall -q lumen
-      - run: pytest -q
+      - name: Lint pairing and launch code
+        run: ruff check run_host.py run_relay.py lumen/trust.py tests/test_run_host.py tests/test_trust.py
+      - name: Compile project and launchers
+        run: python -m compileall -q lumen run_desktop.py run_relay.py
+      - name: Run tests
+        run: pytest -q

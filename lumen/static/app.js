@@ -23,6 +23,36 @@
   let lastBytes = 0;
   let lastStatsAt = 0;
   let lastPointerSend = 0;
+  let localHostId = "";
+  const query = new URLSearchParams(window.location.search);
+  const initialHostId = query.get("host_id");
+  if (initialHostId) hostInput.value = initialHostId;
+  const deviceId = (() => {
+    let value = localStorage.getItem("lumen-device-id");
+    if (!value) {
+      value = "lumen-" + Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 10)).join("");
+      localStorage.setItem("lumen-device-id", value);
+    }
+    return value;
+  })();
+  const deviceName = localStorage.getItem("lumen-device-name") ||
+    (navigator.userAgentData?.platform || navigator.platform || "This device").slice(0, 64);
+  const tokenKey = (hostId) => "lumen-device-token:" + String(hostId || "").toLowerCase();
+  const getToken = (hostId) => hostId ? localStorage.getItem(tokenKey(hostId)) || "" : "";
+  const activeHostId = () => localHost ? localHostId : hostInput.value.trim().toLowerCase();
+  const updatePairingUi = () => {
+    const paired = Boolean(getToken(activeHostId()));
+    const label = $("access-code-label");
+    if (label) label.style.display = paired ? "none" : "";
+    codeInput.style.display = paired ? "none" : "";
+    codeInput.required = !paired;
+    if (paired) codeInput.value = "";
+    codeInput.placeholder = paired ? "This device is paired" : "ABCD-EFGH-JKLM";
+    const note = document.querySelector(".form-footnote");
+    if (note) note.textContent = paired
+      ? "This device is trusted by the host. You can reconnect without entering the pairing code."
+      : "Enter the pairing code shown in the host app. Lumen will remember this device after pairing.";
+  };
 
   const setService = (kind, message) => {
     serviceIndicator.className = `service-indicator ${kind || ''}`;
@@ -40,16 +70,24 @@
     if (!response.ok) return;
     const info = await response.json();
     localHost = true;
+    localHostId = info.host_id || "";
     $('local-notice').classList.remove('hidden');
     $('host-id-label').textContent = 'HOST ID (REMOTE CONNECTION)';
     hostInput.value = info.host_id || '';
     hostInput.readOnly = true;
     directButton.textContent = 'Connect directly to this computer';
     setService('online', 'Local host ready');
-  }).catch(() => { localHost = false; });
+    updatePairingUi();
+  }).catch(() => { localHost = false; updatePairingUi(); });
+  updatePairingUi();
 
   function showError(message) {
     streamError.textContent = message || 'The connection failed.';
+    if ((message || "").toLowerCase().includes("not paired")) {
+      const hostId = activeHostId();
+      if (hostId) localStorage.removeItem(tokenKey(hostId));
+      updatePairingUi();
+    }
     streamError.classList.remove('hidden');
     placeholder.classList.add('hidden');
     status.textContent = 'Connection failed';
@@ -125,6 +163,15 @@
       showError(message.message);
       return;
     }
+    if (message.type === 'device_trusted') {
+      const hostId = activeHostId();
+      if (hostId && message.token) {
+        localStorage.setItem(tokenKey(hostId), message.token);
+        updatePairingUi();
+        setService('online', 'This device is paired');
+      }
+      return;
+    }
     if (message.type === 'joined') {
       peerId = message.peer_id || 'local';
       $('stream-name').textContent = message.host_name || 'Remote computer';
@@ -164,6 +211,15 @@
   }
 
   async function connect({ direct = false } = {}) {
+    const hostId = direct ? localHostId : hostInput.value.trim().toLowerCase();
+    const savedToken = getToken(hostId);
+    if (!savedToken && !codeInput.value.trim()) {
+      codeInput.style.display = "";
+      $("access-code-label").style.display = "";
+      codeInput.required = true;
+      codeInput.focus();
+      return;
+    }
     if (socket || pc) await disconnect();
     streamError.classList.add('hidden');
     window.__joinedIceServers = [];
@@ -185,10 +241,20 @@
     try {
       socket = new WebSocket(endpoint);
       socket.onopen = () => {
+        const credentials = {
+          device_id: deviceId,
+          device_name: deviceName,
+          device_token: savedToken,
+          access_code: savedToken ? "" : codeInput.value.trim().toUpperCase(),
+        };
         if (direct) {
-          socket.send(JSON.stringify({ access_code: codeInput.value }));
+          socket.send(JSON.stringify(credentials));
         } else {
-          socket.send(JSON.stringify({ op: 'join', host_id: hostInput.value.trim().toLowerCase(), access_code: codeInput.value.trim().toUpperCase() }));
+          socket.send(JSON.stringify({
+            op: "join",
+            host_id: hostId,
+            ...credentials,
+          }));
         }
       };
       socket.onmessage = async (event) => {
@@ -214,9 +280,14 @@
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!codeInput.value.trim()) return;
+    const hostId = localHost ? localHostId : hostInput.value.trim().toLowerCase();
+    if (!getToken(hostId) && !codeInput.value.trim()) {
+      updatePairingUi();
+      codeInput.focus();
+      return;
+    }
     if (localHost) connect({ direct: true });
-    else if (hostInput.value.trim()) connect({ direct: false });
+    else if (hostId) connect({ direct: false });
   });
   directButton.addEventListener('click', () => {
     if (!localHost) {
@@ -231,9 +302,10 @@
       }
       return;
     }
-    if (!codeInput.value.trim()) {
+    if (!getToken(localHostId) && !codeInput.value.trim()) {
+      codeInput.style.display = "";
+      $("access-code-label").style.display = "";
       codeInput.focus();
-      codeInput.placeholder = 'Enter the code shown on the host';
       return;
     }
     connect({ direct: true });
