@@ -43,3 +43,28 @@ def test_explicit_hardware_encoder_reports_missing_ffmpeg_codec(monkeypatch):
 def test_annex_b_start_code_parser_handles_three_and_four_byte_prefixes():
     data = bytearray(b"\x00\x00\x01\x67abc\x00\x00\x00\x01\x68def")
     assert capture._start_codes(data) == [(0, 3), (7, 4)]
+
+
+
+def test_hardware_encoder_writes_all_partial_pipe_writes():
+    class PartialPipe:
+        def __init__(self):
+            self.data = bytearray()
+            self.flush_count = 0
+
+        def write(self, data):
+            amount = min(3, len(data))
+            self.data.extend(data[:amount])
+            return amount
+
+        def flush(self):
+            self.flush_count += 1
+
+    track = object.__new__(capture.FFmpegH264Track)
+    pipe = PartialPipe()
+    track._process = SimpleNamespace(stdin=pipe)
+
+    track._write_frame(b"abcdefghij")
+
+    assert pipe.data == b"abcdefghij"
+    assert pipe.flush_count == 1

@@ -345,6 +345,16 @@ class FFmpegH264Track(VideoStreamTrack):
                 except queue.Empty:
                     pass
 
+    def _write_frame(self, data: bytes) -> None:
+        assert self._process.stdin is not None
+        remaining = memoryview(data)
+        while remaining:
+            written = self._process.stdin.write(remaining)
+            if written is None or written <= 0:
+                raise BrokenPipeError("FFmpeg input pipe stopped accepting frame data")
+            remaining = remaining[written:]
+        self._process.stdin.flush()
+
     def _capture_loop(self, initial_frame) -> None:
         frame = initial_frame
         try:
@@ -352,9 +362,7 @@ class FFmpegH264Track(VideoStreamTrack):
                 started = time.monotonic()
                 if frame is None:
                     frame = _grab_screen(self._max_width)
-                assert self._process.stdin is not None
-                self._process.stdin.write(frame.tobytes())
-                self._process.stdin.flush()
+                self._write_frame(frame.tobytes())
                 frame = None
                 delay = (1 / self._fps) - (time.monotonic() - started)
                 if delay > 0:
