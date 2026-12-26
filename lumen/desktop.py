@@ -5,8 +5,6 @@ import os
 import socket
 import sys
 import threading
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
@@ -188,6 +186,7 @@ class MainWindow(QMainWindow):
         self.host_server = None
         self.host_thread: threading.Thread | None = None
         self.host_config: HostConfig | None = None
+        self.host_runtime = None
 
         self._build_ui()
         self._apply_style()
@@ -568,8 +567,10 @@ class MainWindow(QMainWindow):
             relay_url=relay_url,
             allow_input=self.allow_input.isChecked(),
         )
+        host_app = create_host_app(config)
+        self.host_runtime = host_app.state.runtime
         app_config = uvicorn.Config(
-            create_host_app(config),
+            host_app,
             host=config.bind,
             port=config.port,
             log_level="warning",
@@ -592,6 +593,7 @@ class MainWindow(QMainWindow):
         self.host_server = None
         self.host_thread = None
         self.host_config = None
+        self.host_runtime = None
         self.settings_status.setText("Hosting is stopped.")
 
     def refresh_host_status(self) -> None:
@@ -622,13 +624,11 @@ class MainWindow(QMainWindow):
         self.trusted_layout.addWidget(label)
 
     def _load_trusted_devices(self, port: int) -> None:
-        try:
-            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/trusted-devices", timeout=0.4)
-            with urllib.request.urlopen(request, timeout=0.5) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            devices = payload.get("devices", [])
-        except (OSError, urllib.error.URLError, json.JSONDecodeError):
+        runtime = self.host_runtime
+        if runtime is None:
+            self._clear_trusted_devices("Enable hosting to manage paired devices.")
             return
+        devices = runtime.trust_store.list_devices()
         while self.trusted_layout.count():
             item = self.trusted_layout.takeAt(0)
             widget = item.widget()
@@ -656,15 +656,11 @@ class MainWindow(QMainWindow):
             self.trusted_layout.addWidget(container)
 
     def revoke_device(self, port: int, device_id: str) -> None:
-        if not device_id:
+        runtime = self.host_runtime
+        if not device_id or runtime is None:
             return
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/trusted-devices/{device_id}",
-            method="DELETE",
-        )
         try:
-            with urllib.request.urlopen(request, timeout=0.8) as response:
-                response.read()
+            runtime.trust_store.revoke(device_id)
         except OSError as exc:
             QMessageBox.warning(self, "Could not revoke device", str(exc))
         self._load_trusted_devices(port)

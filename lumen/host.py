@@ -342,14 +342,6 @@ def create_host_app(
     async def health():
         return {"ok": True, "uptime_seconds": int(time.time() - runtime.started_at)}
 
-    @app.get("/api/trusted-devices")
-    async def trusted_devices():
-        return {"devices": runtime.trust_store.list_devices()}
-
-    @app.delete("/api/trusted-devices/{device_id}")
-    async def revoke_trusted_device(device_id: str):
-        return {"ok": runtime.trust_store.revoke(device_id)}
-
     @app.websocket("/ws/local")
     async def local_signaling(websocket: WebSocket):
         await websocket.accept()

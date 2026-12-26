@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ class DeviceTrustStore:
         self.key_path = self.directory / "device-trust.key"
         self._key = self._load_or_create_key()
         self._devices: dict[str, dict[str, Any]] = {}
+        self._lock = threading.RLock()
         self._load()
 
     def _load_or_create_key(self) -> bytes:
@@ -95,36 +97,40 @@ class DeviceTrustStore:
         if not valid_device_id(device_id):
             raise ValueError("Invalid device ID.")
         token = secrets.token_urlsafe(32)
-        self._devices[device_id] = {
-            "name": (name.strip()[:64] or "Lumen device"),
-            "token_hash": self._digest(token),
-            "paired_at": int(time.time()),
-        }
-        self._save()
+        with self._lock:
+            self._devices[device_id] = {
+                "name": (name.strip()[:64] or "Lumen device"),
+                "token_hash": self._digest(token),
+                "paired_at": int(time.time()),
+            }
+            self._save()
         return token
 
     def is_trusted(self, device_id: str, token: str) -> bool:
         if not valid_device_id(device_id) or not isinstance(token, str) or not 32 <= len(token) <= 256:
             return False
-        entry = self._devices.get(device_id)
-        if entry is None:
-            return False
-        return hmac.compare_digest(entry["token_hash"], self._digest(token))
+        with self._lock:
+            entry = self._devices.get(device_id)
+            if entry is None:
+                return False
+            return hmac.compare_digest(entry["token_hash"], self._digest(token))
 
     def list_devices(self) -> list[dict[str, Any]]:
-        result = []
-        for device_id, entry in self._devices.items():
-            result.append(
-                {
-                    "device_id": device_id,
-                    "name": entry.get("name", "Lumen device"),
-                    "paired_at": entry.get("paired_at", 0),
-                }
-            )
-        return sorted(result, key=lambda item: (item["name"].casefold(), item["device_id"]))
+        with self._lock:
+            result = []
+            for device_id, entry in self._devices.items():
+                result.append(
+                    {
+                        "device_id": device_id,
+                        "name": entry.get("name", "Lumen device"),
+                        "paired_at": entry.get("paired_at", 0),
+                    }
+                )
+            return sorted(result, key=lambda item: (item["name"].casefold(), item["device_id"]))
 
     def revoke(self, device_id: str) -> bool:
-        removed = self._devices.pop(device_id, None) is not None
-        if removed:
-            self._save()
-        return removed
+        with self._lock:
+            removed = self._devices.pop(device_id, None) is not None
+            if removed:
+                self._save()
+            return removed

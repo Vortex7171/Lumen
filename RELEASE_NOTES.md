@@ -1,20 +1,21 @@
-# Lumen 0.2.0 — native desktop preview
+# Lumen 0.2.1 — desktop trust and management hardening
 
-## New
+## Fixed and improved
 
-- Native Lumen desktop shell for Windows, Linux and macOS, with a saved-computer library.
-- Host mode can be enabled from Settings; the same application can connect and host.
-- A per-device trust model: pair with the host code once, persist a unique device token, view paired devices on the host and revoke them.
-- The existing WebRTC viewer is embedded in Qt WebEngine.
-- Standalone Windows and Linux signalling relay executables.
-- GitHub Actions release builds for Windows, Linux, Apple Silicon macOS and Intel macOS.
+- Complete the account-free first-pairing flow for both direct LAN sessions and relay-routed sessions.
+- Persist a separate random trust token for each paired client device.
+- Show paired devices in the host app and allow the host to revoke them.
+- Keep trusted-device administration inside the desktop process; it is no longer exposed through the LAN-facing host HTTP API.
+- Make trust-store writes and lookups safe between the desktop UI thread and the host networking thread.
+- Keep the saved-computer library and persistent client profile local to each client installation.
 
-## Security and pairing
+## Included
 
-- Host pairing codes persist across host restarts unless explicitly overridden.
-- The host stores only keyed hashes of device tokens; plaintext tokens remain in the client profile.
-- Remote input remains disabled by default.
-- Use HTTPS/WSS for internet-facing relay signalling. The direct-LAN signalling endpoint is plain WebSocket in this preview and should only be used on a trusted network.
+- Native desktop shell for Windows, Linux, Apple Silicon macOS and Intel macOS.
+- One app can act as a client, a host, or both.
+- Standalone Windows and Linux signalling relay executable builds.
+- WebRTC viewer embedded in Qt WebEngine.
+- Direct LAN streaming and relay-assisted internet signalling.
 
 ## Still to come
 
@@ -22,6 +23,6 @@
 - NVENC, VAAPI, Intel Quick Sync and VideoToolbox hardware encoding.
 - Automatic LAN discovery and UPnP.
 - Adaptive bitrate, multiple viewers and a fully native video renderer.
-- Public relay service.
+- Public Lumen relay service.
 
-This is a development preview. Test on real devices before relying on it.
+The media path remains WebRTC with DTLS-SRTP. The internet relay forwards signalling; it does not carry normal video media. Direct-LAN signalling uses WebSocket and should be limited to trusted local networks. This is a development preview; test on real devices before relying on it.

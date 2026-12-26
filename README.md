@@ -4,7 +4,7 @@
 
 Lumen is designed to feel simple: save your computers once, connect directly on your LAN when possible, and use a rendezvous service plus TURN fallback for internet connections.
 
-## What is in 0.2.0
+## What is in 0.2.1
 
 - Native desktop shell with a saved-computer library, connection screen and host settings.
 - Embedded WebRTC viewer using Qt WebEngine.
