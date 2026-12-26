@@ -3,6 +3,7 @@ name: Build and publish Lumen releases
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "run_host.py"
       - "lumen/__init__.py"
@@ -11,8 +12,6 @@ on:
       - "README.md"
       - "RELEASE_NOTES.md"
       - ".github/workflows/release.yml"
-  push-tags:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
