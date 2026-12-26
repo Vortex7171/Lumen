@@ -65,10 +65,10 @@ class DeviceTrustStore:
             # Do not silently overwrite an unreadable trust database.
             raise RuntimeError(f"Could not read Lumen trusted-device database: {self.path}")
         if not isinstance(data, dict):
-            raise RuntimeError("The Lumen trusted-device database has an invalid format.")
+            raise TypeError("The Lumen trusted-device database has an invalid format.")
         devices = data.get("devices", {})
         if not isinstance(devices, dict):
-            raise RuntimeError("The Lumen trusted-device database has an invalid device list.")
+            raise TypeError("The Lumen trusted-device database has an invalid device list.")
         self._devices = {
             key: value
             for key, value in devices.items()
