@@ -1,0 +1,170 @@
+name: Bootstrap and build first Lumen release
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Lumen-source-b64/**"
+      - ".github/workflows/bootstrap.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Import complete Lumen source
+    runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.import.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Import source archive and commit project
+        id: import
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat Lumen-source-b64/part* | base64 --decode > Lumen-source.tar.xz
+          tar -xJf Lumen-source.tar.xz -C .
+          rm -rf Lumen-source-b64 Lumen-source.tar.xz .github/workflows/bootstrap.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Import Lumen 0.1.0 source tree"
+          git push origin HEAD:main
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build Linux host (x86_64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install ".[input,build,test]"
+      - name: Compile and run tests
+        run: |
+          python -m compileall -q lumen
+          pytest -q
+      - name: Build standalone host
+        run: pyinstaller --clean --noconfirm lumen.spec
+      - name: Package Linux release
+        run: |
+          mkdir -p package
+          cp dist/Lumen package/Lumen
+          chmod +x package/Lumen
+          cp README.md RELEASE_NOTES.md package/
+          tar -czf Lumen-linux-x86_64.tar.gz -C package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-linux-x86_64
+          path: Lumen-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows host (x86_64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install ".[input,build,test]"
+      - name: Compile and run tests
+        run: |
+          python -m compileall -q lumen
+          pytest -q
+      - name: Build standalone host
+        run: pyinstaller --clean --noconfirm lumen.spec
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item dist/Lumen.exe package/Lumen.exe
+          Copy-Item README.md, RELEASE_NOTES.md package/
+          Compress-Archive -Path package/* -DestinationPath Lumen-windows-x86_64.zip -CompressionLevel Optimal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-windows-x86_64
+          path: Lumen-windows-x86_64.zip
+          if-no-files-found: error
+
+  build-relay:
+    name: Build and smoke-test self-hosted relay
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+      - name: Build relay container
+        run: docker build --pull -t lumen-relay:0.1.0 .
+      - name: Smoke-test relay health endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --rm --name lumen-relay-test -p 18787:8787 \
+            -e RELAY_CODE_PEPPER=test-only-pepper lumen-relay:0.1.0
+          trap 'docker stop lumen-relay-test >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 25); do
+            if curl --fail --silent http://127.0.0.1:18787/api/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs lumen-relay-test
+          exit 1
+      - name: Package relay deployment and image
+        run: |
+          mkdir -p release/relay
+          cp -R Dockerfile requirements-relay.txt README.md RELEASE_NOTES.md deploy lumen release/relay/
+          tar -czf Lumen-self-hosted-relay.tar.gz -C release relay
+          docker save lumen-relay:0.1.0 | gzip -1 > Lumen-relay-image-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-self-hosted-relay
+          path: |
+            Lumen-self-hosted-relay.tar.gz
+            Lumen-relay-image-linux-amd64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish Lumen v0.1.0
+    needs: [prepare, build-linux, build-windows, build-relay]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          target_commitish: ${{ needs.prepare.outputs.source_sha }}
+          name: Lumen v0.1.0
+          body: |
+            First Lumen engineering preview.
+
+            Assets:
+            - Lumen-windows-x86_64.zip: standalone Windows host executable.
+            - Lumen-linux-x86_64.tar.gz: standalone Linux host executable.
+            - Lumen-self-hosted-relay.tar.gz: self-hosted Docker Compose relay bundle.
+            - Lumen-relay-image-linux-amd64.tar.gz: prebuilt Linux/amd64 relay image.
+          files: release-assets/*
+          fail_on_unmatched_files: true
