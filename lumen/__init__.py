@@ -1,3 +1,3 @@
 """Lumen: local-first desktop streaming."""
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"

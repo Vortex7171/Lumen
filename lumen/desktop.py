@@ -2,20 +2,20 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from PySide6.QtCore import QSettings, QTimer, QUrl, Qt
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtGui import QAction
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .capture import media_capabilities
 from .config import DEFAULT_HOST_PORT, HostConfig, user_config_dir
 from .host import _lan_addresses, create_host_app
 
@@ -179,8 +180,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"Lumen {__version__}")
-        self.resize(1180, 760)
-        self.setMinimumSize(900, 620)
+        self.resize(1240, 820)
+        self.setMinimumSize(980, 660)
         self.store = DeviceStore()
         self.settings = QSettings("Lumen", "Lumen")
         self.host_server = None
@@ -387,8 +388,49 @@ class MainWindow(QMainWindow):
         form.addLayout(relay_form)
 
         self.allow_input = QCheckBox("Allow remote keyboard and mouse input")
-        self.allow_input.setChecked(False)
+        self.allow_input.setChecked(bool(self.settings.value("allow_input", False, type=bool)))
         form.addWidget(self.allow_input)
+
+        stream_section = QLabel("STREAMING")
+        stream_section.setObjectName("sectionLabel")
+        form.addWidget(stream_section)
+
+        self.audio_enabled = QCheckBox("Stream system audio")
+        self.audio_enabled.setChecked(bool(self.settings.value("capture_audio", True, type=bool)))
+        form.addWidget(self.audio_enabled)
+
+        encoder_form = QFormLayout()
+        self.video_encoder = QComboBox()
+        for label, key in (
+            ("Automatic (recommended)", "auto"),
+            ("NVIDIA NVENC", "nvenc"),
+            ("Intel Quick Sync", "qsv"),
+            ("AMD AMF", "amf"),
+            ("VAAPI (Linux)", "vaapi"),
+            ("VideoToolbox (macOS)", "videotoolbox"),
+            ("Software (CPU)", "software"),
+        ):
+            self.video_encoder.addItem(label, key)
+        saved_encoder = str(self.settings.value("video_encoder", "auto"))
+        saved_index = self.video_encoder.findData(saved_encoder)
+        self.video_encoder.setCurrentIndex(max(0, saved_index))
+        encoder_form.addRow("Video encoder", self.video_encoder)
+        form.addLayout(encoder_form)
+
+        media_check_row = QHBoxLayout()
+        self.media_check_button = QPushButton("Check media support")
+        self.media_check_button.clicked.connect(self.check_media_support)
+        media_check_row.addWidget(self.media_check_button)
+        self.media_check_status = QLabel("Check this computer's FFmpeg encoders and audio output.")
+        self.media_check_status.setObjectName("muted")
+        self.media_check_status.setWordWrap(True)
+        media_check_row.addWidget(self.media_check_status, 1)
+        form.addLayout(media_check_row)
+
+        streaming_note = QLabel("Automatic mode tests available hardware encoders and falls back safely. System audio captures the current speaker output, not the microphone. The selected encoder is used when hosting.")
+        streaming_note.setObjectName("muted")
+        streaming_note.setWordWrap(True)
+        form.addWidget(streaming_note)
         warning = QLabel("Remote input is off by default. Only enable it for people you trust. Your host pairing code is required for a new device; paired devices receive their own revocable token.")
         warning.setObjectName("muted")
         warning.setWordWrap(True)
@@ -399,6 +441,11 @@ class MainWindow(QMainWindow):
         form.addWidget(self.settings_status)
         layout.addWidget(card)
         layout.addStretch(1)
+
+        relay_note = QLabel("Internet streaming uses a TURN media relay when configured. The rendezvous relay handles pairing and connection setup; media remains end-to-end encrypted.")
+        relay_note.setObjectName("muted")
+        relay_note.setWordWrap(True)
+        form.addWidget(relay_note)
 
         self.host_enabled.toggled.connect(self.toggle_host)
         return page
@@ -429,38 +476,129 @@ class MainWindow(QMainWindow):
 
     def _apply_style(self) -> None:
         self.setStyleSheet("""
-            QWidget { background: #0c111a; color: #edf2fa; font-family: "Segoe UI", "Inter", sans-serif; font-size: 13px; }
-            #sidebar { background: #101722; border-right: 1px solid #263244; }
-            #brand { color: #f3f6ff; font-size: 24px; font-weight: 750; padding-left: 3px; }
-            #tagline, #sectionLabel { color: #8593a9; font-size: 10px; font-weight: 750; letter-spacing: 1.6px; }
-            #sideStatus { color: #66758d; font-size: 9px; letter-spacing: 0.8px; }
-            #navButton { text-align: left; color: #a9b4c6; border: 0; border-radius: 8px; padding: 12px 10px; font-weight: 600; }
-            #navButton:hover { background: #1b2637; color: #ffffff; }
-            #navButton:checked { background: #273654; color: #c5d0ff; }
-            #pageTitle { font-size: 29px; font-weight: 720; letter-spacing: -1px; }
-            #muted { color: #8d9bb0; }
-            #card { background: #141e2b; border: 1px solid #2b394e; border-radius: 13px; }
-            #cardTitle { font-size: 17px; font-weight: 700; }
-            #pairingCode { font-family: Consolas, monospace; font-size: 21px; font-weight: 750; letter-spacing: 2px; color: #c4ceff; }
-            #hostId { font-family: Consolas, monospace; font-size: 14px; font-weight: 650; color: #c4ceff; }
-            #bottomHint { color: #77869c; font-size: 11px; padding: 8px 2px; }
-            #sessionTitle { font-size: 15px; font-weight: 700; }
-            QPushButton { background: #202c3e; border: 1px solid #3a4a63; border-radius: 7px; padding: 9px 13px; color: #e4ebf7; }
-            QPushButton:hover { background: #2a3a53; }
-            QPushButton:disabled { color: #647187; background: #17202d; }
-            #primaryButton { background: #94a5ff; border: 0; color: #0c1426; font-weight: 750; padding: 10px 16px; }
-            #primaryButton:hover { background: #b0bcff; }
-            QLineEdit, QSpinBox { background: #0c131e; border: 1px solid #35445a; border-radius: 7px; padding: 9px; color: #edf2fa; selection-background-color: #6579d8; }
-            QLineEdit:focus, QSpinBox:focus { border-color: #8fa0ff; }
-            QCheckBox { spacing: 9px; color: #d9e2f1; }
-            QCheckBox::indicator { width: 17px; height: 17px; border: 1px solid #52617a; border-radius: 4px; background: #0d1521; }
-            QCheckBox::indicator:checked { background: #91a2ff; border-color: #91a2ff; }
-            #largeCheck { font-size: 15px; font-weight: 700; }
-            QScrollArea { background: transparent; }
-            QScrollBar:vertical { background: #111a27; width: 9px; margin: 2px; }
-            QScrollBar::handle:vertical { background: #37465d; border-radius: 4px; min-height: 24px; }
-            QStatusBar { color: #8794a8; background: #101722; border-top: 1px solid #263244; }
-            QLabel#dialogTitle { font-size: 20px; font-weight: 750; }
+            QWidget {
+                background: #0b111c;
+                color: #e9eef8;
+                font-family: "Inter", "Segoe UI", sans-serif;
+                font-size: 13px;
+            }
+            QMainWindow { background: #0b111c; }
+            #sidebar {
+                background: #0e1725;
+                border-right: 1px solid #202d40;
+            }
+            #brand { color: #f5f7ff; font-size: 26px; font-weight: 800; padding-left: 4px; }
+            #tagline, #sectionLabel {
+                color: #7789a5;
+                font-size: 10px;
+                font-weight: 800;
+                letter-spacing: 1.7px;
+            }
+            #sectionLabel { padding-top: 6px; }
+            #sideStatus { color: #63738d; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+            #navButton {
+                text-align: left;
+                color: #aab8cd;
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 10px;
+                padding: 13px 12px;
+                font-weight: 650;
+            }
+            #navButton:hover { background: #17243a; color: #f4f6ff; }
+            #navButton:checked {
+                background: #202f4b;
+                border-color: #34486c;
+                color: #c9d2ff;
+            }
+            #pageTitle { color: #f5f7ff; font-size: 31px; font-weight: 800; letter-spacing: -1.1px; }
+            #muted { color: #91a1b8; }
+            #card {
+                background: #121e2e;
+                border: 1px solid #273851;
+                border-radius: 16px;
+            }
+            #cardTitle { color: #f0f4ff; font-size: 17px; font-weight: 750; }
+            #pairingCode {
+                font-family: "Cascadia Code", "Consolas", monospace;
+                font-size: 22px;
+                font-weight: 800;
+                letter-spacing: 2.5px;
+                color: #c7d0ff;
+            }
+            #hostId {
+                font-family: "Cascadia Code", "Consolas", monospace;
+                font-size: 14px;
+                font-weight: 700;
+                color: #c7d0ff;
+            }
+            #bottomHint { color: #8292aa; font-size: 11px; padding: 8px 2px; }
+            #sessionTitle { color: #f3f6ff; font-size: 16px; font-weight: 750; }
+            QPushButton {
+                background: #1b2a40;
+                border: 1px solid #344964;
+                border-radius: 9px;
+                padding: 10px 15px;
+                color: #e8effb;
+                font-weight: 650;
+            }
+            QPushButton:hover { background: #263a57; border-color: #4a6388; }
+            QPushButton:pressed { background: #172337; }
+            QPushButton:disabled { color: #63728b; background: #131d2b; border-color: #202d40; }
+            #primaryButton {
+                background: #aab8ff;
+                border: 1px solid #aab8ff;
+                color: #111a31;
+                font-weight: 800;
+                padding: 11px 17px;
+            }
+            #primaryButton:hover { background: #c1caff; border-color: #c1caff; }
+            QLineEdit, QSpinBox, QComboBox {
+                background: #0b1421;
+                border: 1px solid #30435f;
+                border-radius: 9px;
+                padding: 10px 11px;
+                color: #edf2fb;
+                selection-background-color: #677cda;
+                min-height: 20px;
+            }
+            QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: #9aaaff; }
+            QComboBox::drop-down {
+                border: 0;
+                width: 28px;
+                background: transparent;
+            }
+            QComboBox QAbstractItemView {
+                background: #142238;
+                color: #edf2fb;
+                border: 1px solid #3b506e;
+                selection-background-color: #354a76;
+                outline: 0;
+                padding: 5px;
+            }
+            QCheckBox { spacing: 10px; color: #dce5f4; font-weight: 600; }
+            QCheckBox::indicator {
+                width: 18px;
+                height: 18px;
+                border: 1px solid #50627d;
+                border-radius: 5px;
+                background: #0b1421;
+            }
+            QCheckBox::indicator:hover { border-color: #aab8ff; }
+            QCheckBox::indicator:checked { background: #aab8ff; border-color: #aab8ff; }
+            #largeCheck { color: #f1f4ff; font-size: 15px; font-weight: 800; }
+            QScrollArea { background: transparent; border: 0; }
+            QScrollBar:vertical { background: #111b2a; width: 9px; margin: 3px; border-radius: 4px; }
+            QScrollBar::handle:vertical { background: #3a4b67; border-radius: 4px; min-height: 26px; }
+            QScrollBar::handle:vertical:hover { background: #566b8d; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QStatusBar {
+                color: #91a1b8;
+                background: #0e1725;
+                border-top: 1px solid #202d40;
+            }
+            QLabel#dialogTitle { color: #f4f6ff; font-size: 21px; font-weight: 800; }
+            QDialog { background: #0e1725; }
         """)
 
     def show_page(self, index: int) -> None:
@@ -553,6 +691,9 @@ class MainWindow(QMainWindow):
     def toggle_host(self, enabled: bool) -> None:
         self.settings.setValue("host_port", self.port.value())
         self.settings.setValue("relay_url", self.relay_url.text().strip())
+        self.settings.setValue("allow_input", self.allow_input.isChecked())
+        self.settings.setValue("capture_audio", self.audio_enabled.isChecked())
+        self.settings.setValue("video_encoder", self.video_encoder.currentData())
         if enabled:
             try:
                 self.start_host()
@@ -565,6 +706,32 @@ class MainWindow(QMainWindow):
             self.stop_host()
         self.refresh_host_status()
 
+    def check_media_support(self) -> None:
+        self.media_check_button.setEnabled(False)
+        self.media_check_status.setText("Checking FFmpeg and audio devices…")
+        try:
+            result = media_capabilities()
+            ffmpeg = os.path.basename(str(result["ffmpeg"])) if result["ffmpeg"] else "not found"
+            encoder_names = {
+                "nvenc": "NVIDIA NVENC",
+                "qsv": "Intel Quick Sync",
+                "amf": "AMD AMF",
+                "vaapi": "VAAPI",
+                "videotoolbox": "Apple VideoToolbox",
+            }
+            encoders = [encoder_names.get(name, name) for name in result["hardware_encoders"]]
+            encoder_text = ", ".join(encoders) if encoders else "none detected (software fallback available)"
+            audio_text = str(result["audio_output"]) or (
+                f"unavailable: {result['audio_error']}" if result["audio_error"] else "not detected"
+            )
+            self.media_check_status.setText(
+                f"FFmpeg: {ffmpeg}\nHardware: {encoder_text}\nAudio output: {audio_text}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.media_check_status.setText(f"Media check failed: {str(exc)[:160]}")
+        finally:
+            self.media_check_button.setEnabled(True)
+
     def start_host(self) -> None:
         if self.host_server is not None:
             return
@@ -576,6 +743,8 @@ class MainWindow(QMainWindow):
             port=self.port.value(),
             relay_url=relay_url,
             allow_input=self.allow_input.isChecked(),
+            capture_audio=self.audio_enabled.isChecked(),
+            video_encoder=str(self.video_encoder.currentData() or "auto"),
         )
         host_app = create_host_app(config)
         self.host_runtime = host_app.state.runtime
@@ -585,15 +754,38 @@ class MainWindow(QMainWindow):
             port=config.port,
             log_level="warning",
             access_log=False,
+            log_config=None,
         )
         server = uvicorn.Server(app_config)
-        thread = threading.Thread(target=server.run, name="LumenHost", daemon=True)
+        errors: list[BaseException] = []
+
+        def run_server() -> None:
+            try:
+                server.run()
+            except BaseException as exc:  # capture startup failures raised in the worker thread
+                errors.append(exc)
+
+        thread = threading.Thread(target=run_server, name="LumenHost", daemon=True)
         thread.start()
+        deadline = time.monotonic() + 6.0
+        while not server.started and thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not server.started:
+            server.should_exit = True
+            thread.join(timeout=1.5)
+            self.host_runtime = None
+            detail = str(errors[-1]) if errors else "The server exited before its socket became ready."
+            if not detail.strip():
+                detail = "The server exited before its socket became ready."
+            raise RuntimeError(
+                f"Hosting could not start on port {config.port}. {detail}\n\n"
+                "Check whether another app is already using this port, then try a different Host port."
+            )
         self.host_config = config
         self.host_server = server
         self.host_thread = thread
-        self.settings_status.setText("Host startup requested. The host status will update when it is listening.")
-        QTimer.singleShot(700, self.refresh_host_status)
+        self.settings_status.setText("Hosting is running. Your LAN address is ready to share.")
+        QTimer.singleShot(100, self.refresh_host_status)
 
     def stop_host(self) -> None:
         if self.host_server is not None:

@@ -92,3 +92,31 @@ def test_turn_credentials_are_ephemeral_and_stun_is_preserved():
     expected = base64.b64encode(hmac.new(b"test-secret", username.encode(), hashlib.sha1).digest()).decode()
     assert turn["credential"] == expected
     assert turn["urls"] == ["turn:turn.example.test:3478?transport=udp"]
+
+
+
+def test_turn_media_relay_can_be_forced_for_internet_sessions():
+    from dataclasses import replace
+
+    config = replace(relay_config(), force_media_relay=True)
+    with TestClient(create_relay_app(config)) as client:
+        with client.websocket_connect("/v1/signal/host") as host:
+            host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
+            assert host.receive_json()["type"] == "registered"
+            with client.websocket_connect("/v1/signal/client") as viewer:
+                viewer.send_json({
+                    "op": "join",
+                    "host_id": HOST_ID,
+                    "access_code": CODE,
+                    "device_id": "viewer-device-01",
+                    "device_name": "Test Viewer",
+                })
+                joined = viewer.receive_json()
+                assert joined["type"] == "joined"
+                assert joined["force_media_relay"] is True
+                assert any(
+                    str(url).startswith("turn:")
+                    for server in joined["ice_servers"]
+                    for url in (server["urls"] if isinstance(server["urls"], list) else [server["urls"]])
+                )
+                assert host.receive_json()["type"] == "peer_joined"

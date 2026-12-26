@@ -223,11 +223,27 @@ class RelayRuntime:
                 self.clients[peer_id] = entry
                 host.active_peer = peer_id
             ice_servers = ice_server_payload(self.config, f"{host_id}-{peer_id}")
-            await websocket.send_json({"type": "joined", "host_name": host.name, "peer_id": peer_id, "ice_servers": ice_servers})
+            force_media_relay = bool(
+                self.config.force_media_relay
+                and any(
+                    str(url).lower().startswith(("turn:", "turns:"))
+                    for server in ice_servers
+                    for url in (server.get("urls") if isinstance(server.get("urls"), list) else [server.get("urls")])
+                    if url
+                )
+            )
+            await websocket.send_json({
+                "type": "joined",
+                "host_name": host.name,
+                "peer_id": peer_id,
+                "ice_servers": ice_servers,
+                "force_media_relay": force_media_relay,
+            })
             await host.send({
                 "type": "peer_joined",
                 "peer_id": peer_id,
                 "ice_servers": ice_servers,
+                "force_media_relay": force_media_relay,
                 "device_id": device_id,
                 "device_name": device_name,
                 "device_token": device_token if has_token else "",

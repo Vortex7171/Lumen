@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 datas = [("lumen/static", "lumen/static")]
 binaries = []
 hiddenimports = []
-for package in ("PySide6", "shiboken6"):
+for package in ("PySide6", "shiboken6", "soundcard", "imageio_ffmpeg"):
     package_datas, package_bins, package_hidden = collect_all(package)
     datas += package_datas
     binaries += package_bins
@@ -67,7 +67,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "Lumen",
             "CFBundleName": "Lumen",
-            "CFBundleShortVersionString": "0.2.2",
+            "CFBundleShortVersionString": "0.3.0",
             "NSHighResolutionCapable": True,
         },
     )

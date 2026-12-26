@@ -1,21 +1,24 @@
-# Lumen
+# Lumen 0.3.0 preview
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
-Lumen is designed to feel simple: save your computers once, connect directly on your LAN when possible, and use a rendezvous service plus TURN fallback for internet connections.
+Lumen is designed to feel simple: save your computers once, connect directly over your LAN, and use your self-hosted rendezvous plus TURN media-relay stack for internet connections.
 
-## What is in 0.2.2
+## What's new in 0.3.0 preview
 
 - Native desktop shell with a saved-computer library, connection screen and host settings.
 - Embedded WebRTC viewer using Qt WebEngine.
 - Optional host mode in Settings. The same desktop app can be a client, a host, or both.
 - Account-free pairing: enter the pairing code shown by the host once. Lumen issues a unique token for that device; the host can view and revoke paired devices.
-- Direct local-network WebRTC sessions.
-- Internet rendezvous signalling and optional coturn TURN credentials. The relay forwards signalling; normal video media is not sent through the rendezvous service.
-- Standalone Windows and Linux relay server executables, plus the existing Docker deployment.
+- Direct local-network WebRTC sessions that do not need a relay.
+- Internet sessions that can force media through a TURN relay deployed alongside the rendezvous service. TURN forwards the encrypted WebRTC media packets.
+- Hardware H.264 encoding options for NVIDIA NVENC, Intel Quick Sync, AMD AMF, Linux VAAPI and Apple VideoToolbox, with automatic probing and software fallback.
+- Optional system-output audio streaming, with viewer mute and volume controls.
+- A Media Check in Settings that reports detected FFmpeg hardware encoders and the default audio output device.
+- Standalone Windows and Linux rendezvous executables, plus a Docker deployment that includes coturn for media relay.
 - Windows, Linux, macOS Apple Silicon and macOS Intel desktop build jobs.
 
-This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host, video-only streaming and software WebRTC encoding.
+This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture are newly added and need real-device testing across drivers and operating systems. This is a test preview, not a feature-complete replacement for Moonlight or Parsec.
 
 ## Downloads
 
@@ -67,7 +70,7 @@ No Lumen account or public account service is required. The saved-computer list 
 
 **LAN:** Add the host's local URL. WebRTC media goes directly between the two computers; a relay is not needed.
 
-**Internet:** Use your own rendezvous relay. Lumen attempts a direct WebRTC path first. When the network prevents a direct path, the client can use TURN if it is configured on the relay deployment. The signalling service alone is not a media relay.
+**Internet:** Use your own Lumen relay deployment with coturn. The rendezvous service handles device pairing and WebRTC negotiation. When `TURN_HOST` and `TURN_SHARED_SECRET` are configured, Lumen defaults to a TURN-only ICE route, so the media packets travel through the TURN server on your relay host. Video and audio remain end-to-end encrypted with WebRTC DTLS-SRTP. Set `FORCE_MEDIA_RELAY=0` to prefer a direct peer-to-peer path and use TURN only as fallback. The standalone `Lumen-Relay` executable is the rendezvous/signalling process; it needs a TURN service such as coturn alongside it to forward media.
 
 There is no public Lumen relay service deployed by this repository. A public service needs an operator, public DNS, TLS, TURN bandwidth, monitoring and abuse controls.
 
@@ -91,7 +94,7 @@ chmod +x Lumen-Relay
 ./Lumen-Relay --bind 0.0.0.0 --port 8787
 ```
 
-Set `RELAY_CODE_PEPPER` to a long random secret and configure `TURN_HOST`, `TURN_SHARED_SECRET` and `TURN_REALM` if you have a separate coturn server. The standalone relay executable provides signalling and the browser client; it does not replace coturn. Put HTTPS/WSS in front of the relay before exposing it to the internet.
+Set `RELAY_CODE_PEPPER` to a long random secret and configure `TURN_HOST`, `TURN_SHARED_SECRET` and `TURN_REALM` for coturn. The standalone executable provides rendezvous/signalling; run coturn on the same relay server (or on a reachable media-relay host) for internet video/audio transport. The Docker Compose deployment includes the coturn service and publishes the TURN media port range. Put HTTPS/WSS in front of the rendezvous relay before exposing it to the internet.
 
 The Docker Compose deployment in `deploy/` remains available and includes Caddy and coturn.
 
@@ -117,8 +120,8 @@ pyinstaller --clean --noconfirm relay.spec
 ## Current limitations
 
 - No public Lumen relay is operated by this repository.
-- Audio capture and playback are not implemented.
-- Video encoding is software-based; NVENC, VAAPI, Intel Quick Sync and VideoToolbox acceleration are future work.
+- System speaker loopback is supported through SoundCard; availability depends on the operating system's audio backend and permissions. Microphone streaming is not included.
+- Hardware H.264 encoding requires an FFmpeg build that includes the relevant encoder (for example `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_vaapi` or `h264_videotoolbox`). The Media Check reports which encoders the current FFmpeg build contains; actual driver/device initialization is tested when a stream starts. Automatic mode falls back to software when an encoder is unavailable.
 - Automatic LAN discovery and UPnP are not implemented.
 - There is no adaptive bitrate or multi-viewer support yet.
 - The desktop app embeds the current WebRTC viewer in Qt WebEngine; the transport and viewer are not yet a fully native GPU-rendered client.

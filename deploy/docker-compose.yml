@@ -1,6 +1,6 @@
 services:
   relay:
-    image: lumen-relay:0.1.0
+    image: lumen-relay:0.3.0
     build:
       context: ..
       dockerfile: Dockerfile
@@ -12,6 +12,7 @@ services:
       TURN_REALM: ${TURN_REALM:-lumen}
       TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET}
       TURN_CREDENTIAL_TTL: ${TURN_CREDENTIAL_TTL:-3600}
+      FORCE_MEDIA_RELAY: ${FORCE_MEDIA_RELAY:-1}
       MAX_HOSTS: ${MAX_HOSTS:-10000}
       RELAY_CODE_PEPPER: ${RELAY_CODE_PEPPER:?Set RELAY_CODE_PEPPER}
     expose:
