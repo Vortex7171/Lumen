@@ -424,7 +424,7 @@ def create_video_track(max_width: int = 1920, preferred_encoder: str = "auto"):
 
     try:
         initial = _grab_screen(max_width)
-    except Exception:
+    except (OSError, RuntimeError, ImportError):
         logger.info("Could not probe the display for hardware encoding; using software capture.")
         return DesktopVideoTrack.create(max_width)
     compiled = available_video_encoders()

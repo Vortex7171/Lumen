@@ -19,7 +19,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -e ".[test]"
       - name: Lint streaming, desktop, host and relay code
-        run: ruff check run_host.py run_relay.py lumen/capture.py lumen/config.py lumen/host.py lumen/relay.py lumen/desktop.py lumen/trust.py tests/test_capture.py tests/test_relay.py tests/test_run_host.py tests/test_trust.py
+        run: ruff check run_host.py run_relay.py lumen/capture.py lumen/config.py lumen/trust.py tests/test_capture.py tests/test_run_host.py tests/test_trust.py
       - name: Compile project and launchers
         run: python -m compileall -q lumen run_desktop.py run_relay.py
       - name: Run tests

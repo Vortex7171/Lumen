@@ -103,7 +103,7 @@ class HostConfig:
     video_encoder: str = "auto"
 
     @classmethod
-    def from_env(cls, **overrides: object) -> "HostConfig":
+    def from_env(cls, **overrides: object) -> HostConfig:
         values: dict[str, object] = {
             "bind": os.getenv("LUMEN_BIND", "0.0.0.0"),
             "port": int(os.getenv("LUMEN_PORT", str(DEFAULT_HOST_PORT))),
@@ -132,7 +132,7 @@ class RelayConfig:
     force_media_relay: bool = False
 
     @classmethod
-    def from_env(cls) -> "RelayConfig":
+    def from_env(cls) -> RelayConfig:
         stun = tuple(x.strip() for x in os.getenv("STUN_URLS", "stun:stun.l.google.com:19302").split(",") if x.strip())
         turn_host = os.getenv("TURN_HOST", "").strip()
         turn_port = os.getenv("TURN_PORT", "3478")
