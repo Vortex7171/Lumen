@@ -4,7 +4,7 @@
 
 Lumen is designed to feel simple: save your computers once, connect directly on your LAN when possible, and use a rendezvous service plus TURN fallback for internet connections.
 
-## What is in 0.2.1
+## What is in 0.2.2
 
 - Native desktop shell with a saved-computer library, connection screen and host settings.
 - Embedded WebRTC viewer using Qt WebEngine.
@@ -55,8 +55,8 @@ Extract the matching Mac archive and open `Lumen.app`. Grant Screen Recording pe
 
 1. On the computer you want to share, open Lumen and go to **Settings**.
 2. Enable **Allow this computer to host connections**.
-3. Open **Host this PC** and copy the pairing code displayed there.
-4. On your client computer, choose **Add computer**. For a LAN connection, use the host's local address, such as `http://192.168.1.20:47821`. For an internet connection, use your relay's HTTPS address and the host ID.
+3. Open **Host this PC** and copy the pairing code. For internet connections, also copy the Host ID shown beside it.
+4. On your client computer, choose **Add computer**. For a LAN connection, use the host's local address, such as `http://192.168.1.20:47821`. For an internet connection, use your relay's HTTPS address and paste the Host ID.
 5. Connect and enter the pairing code once. Lumen remembers that device with its own token. Later connections from that app profile do not need the code again.
 
 The host's **Trusted devices** list shows paired devices and lets you revoke them. Revoking a device immediately invalidates its saved token.

@@ -301,7 +301,7 @@ class MainWindow(QMainWindow):
 
         title = QLabel("This computer")
         title.setObjectName("pageTitle")
-        subtitle = QLabel("Manage hosting, pairing and the devices allowed to connect.")
+        subtitle = QLabel("Copy the Host ID and pairing code for relay connections, or share the LAN address for a direct connection.")
         subtitle.setObjectName("muted")
         layout.addWidget(title)
         layout.addWidget(subtitle)
@@ -316,6 +316,14 @@ class MainWindow(QMainWindow):
         self.host_urls = QLabel("Enable hosting in Settings to share this computer.")
         self.host_urls.setObjectName("muted")
         self.host_urls.setWordWrap(True)
+        id_row = QHBoxLayout()
+        self.host_id_label = QLabel("Host ID: —")
+        self.host_id_label.setObjectName("hostId")
+        copy_id = QPushButton("Copy Host ID")
+        copy_id.clicked.connect(self.copy_host_id)
+        id_row.addWidget(self.host_id_label, 1)
+        id_row.addWidget(copy_id)
+
         row = QHBoxLayout()
         self.pairing_code = QLabel("— — — — — — — — — — — —")
         self.pairing_code.setObjectName("pairingCode")
@@ -325,6 +333,7 @@ class MainWindow(QMainWindow):
         row.addWidget(copy)
         card_layout.addWidget(self.host_status)
         card_layout.addWidget(self.host_urls)
+        card_layout.addLayout(id_row)
         card_layout.addLayout(row)
         layout.addWidget(card)
 
@@ -433,6 +442,7 @@ class MainWindow(QMainWindow):
             #card { background: #141e2b; border: 1px solid #2b394e; border-radius: 13px; }
             #cardTitle { font-size: 17px; font-weight: 700; }
             #pairingCode { font-family: Consolas, monospace; font-size: 21px; font-weight: 750; letter-spacing: 2px; color: #c4ceff; }
+            #hostId { font-family: Consolas, monospace; font-size: 14px; font-weight: 650; color: #c4ceff; }
             #bottomHint { color: #77869c; font-size: 11px; padding: 8px 2px; }
             #sessionTitle { font-size: 15px; font-weight: 700; }
             QPushButton { background: #202c3e; border: 1px solid #3a4a63; border-radius: 7px; padding: 9px 13px; color: #e4ebf7; }
@@ -602,6 +612,7 @@ class MainWindow(QMainWindow):
             self.host_status.setText("Hosting is off")
             self.host_urls.setText("Enable hosting in Settings to share this computer.")
             self.pairing_code.setText("— — — — — — — — — — — —")
+            self.host_id_label.setText("Host ID: —")
             self._clear_trusted_devices("Enable hosting to manage paired devices.")
             return
         self.host_status.setText("Host is running")
@@ -610,6 +621,7 @@ class MainWindow(QMainWindow):
         if config.relay_url:
             urls.append(f"Relay: {config.relay_url}")
         self.host_urls.setText("\n".join(urls))
+        self.host_id_label.setText(f"Host ID: {config.host_id}")
         self.pairing_code.setText(config.access_code)
         self._load_trusted_devices(config.port)
 
@@ -664,6 +676,11 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             QMessageBox.warning(self, "Could not revoke device", str(exc))
         self._load_trusted_devices(port)
+
+    def copy_host_id(self) -> None:
+        if self.host_config:
+            QApplication.clipboard().setText(self.host_config.host_id)
+            self.statusBar().showMessage("Host ID copied", 2500)
 
     def copy_pairing_code(self) -> None:
         if self.host_config:

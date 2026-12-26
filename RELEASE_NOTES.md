@@ -1,28 +1,18 @@
-# Lumen 0.2.1 — desktop trust and management hardening
+# Lumen 0.2.2 — relay pairing usability
 
-## Fixed and improved
+## Improved
 
-- Complete the account-free first-pairing flow for both direct LAN sessions and relay-routed sessions.
-- Persist a separate random trust token for each paired client device.
-- Show paired devices in the host app and allow the host to revoke them.
-- Keep trusted-device administration inside the desktop process; it is no longer exposed through the LAN-facing host HTTP API.
-- Make trust-store writes and lookups safe between the desktop UI thread and the host networking thread.
-- Keep the saved-computer library and persistent client profile local to each client installation.
+- Show the persistent Host ID on the Host this PC page.
+- Add a one-click Copy Host ID action beside the existing Copy pairing code action.
+- Explain when the Host ID is required (relay/internet) versus when a LAN URL is sufficient.
+- Keep the account-free per-device trust model and private in-process trusted-device management from 0.2.1.
 
 ## Included
 
-- Native desktop shell for Windows, Linux, Apple Silicon macOS and Intel macOS.
-- One app can act as a client, a host, or both.
-- Standalone Windows and Linux signalling relay executable builds.
-- WebRTC viewer embedded in Qt WebEngine.
-- Direct LAN streaming and relay-assisted internet signalling.
+- Native desktop clients for Windows, Linux and macOS (Intel and Apple Silicon build targets).
+- Optional host mode in Settings.
+- Saved computer library and persistent device trust tokens with host-side revocation.
+- Standalone Windows and Linux signalling relay executables.
+- Direct LAN streaming and relay-assisted WebRTC signalling.
 
-## Still to come
-
-- Audio capture and playback.
-- NVENC, VAAPI, Intel Quick Sync and VideoToolbox hardware encoding.
-- Automatic LAN discovery and UPnP.
-- Adaptive bitrate, multiple viewers and a fully native video renderer.
-- Public Lumen relay service.
-
-The media path remains WebRTC with DTLS-SRTP. The internet relay forwards signalling; it does not carry normal video media. Direct-LAN signalling uses WebSocket and should be limited to trusted local networks. This is a development preview; test on real devices before relying on it.
+This remains an early engineering preview. Audio, GPU hardware encoding, adaptive bitrate, UPnP, automatic LAN discovery and a fully native video renderer are not included yet.
