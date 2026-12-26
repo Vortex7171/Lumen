@@ -27,7 +27,8 @@ jobs:
           set -euo pipefail
           cat Lumen-source-b64/part* | base64 --decode > Lumen-source.tar.xz
           tar -xJf Lumen-source.tar.xz -C .
-          rm -rf Lumen-source-b64 Lumen-source.tar.xz .github/workflows/bootstrap.yml
+          rm -rf Lumen-source-b64 Lumen-source.tar.xz
+          rm -f .github/workflows/ci.yml .github/workflows/release.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
