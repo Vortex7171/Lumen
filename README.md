@@ -48,7 +48,7 @@ chmod +x Lumen
 Extract `Lumen-windows-x86_64.zip`, open PowerShell in that folder, then run:
 
 ```powershell
-.\Lumen.exe host
+.\Lumen.exe
 ```
 
 The host prints its stable Host ID, a temporary 12-character access code and local URL(s). On the other device on the same network, open the `http://LAN-IP:47821` address in a current browser, enter the access code and choose **Connect directly to this computer**. Video travels directly between the devices over the LAN. The access code changes each time the host starts; share it only with people you trust.
