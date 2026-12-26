@@ -16,8 +16,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .config import HostConfig
 from .security import normalize_code, secure_equal, code_digest
+from .trust import DeviceTrustStore
 
 logger = logging.getLogger("lumen.host")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -64,6 +66,19 @@ class HostRuntime:
         self.remote_send_lock = asyncio.Lock()
         self.started_at = time.time()
         self.local_code_digest = code_digest(config.access_code, b"lumen-local-v1")
+        self.trust_store = trust_store or DeviceTrustStore()
+
+    def authorize_device(
+        self, device_id: str, device_name: str, device_token: str = "", access_code: str = ""
+    ) -> tuple[bool, str | None]:
+        """Authorize a saved device, or pair a new one with the current host code."""
+        if self.trust_store.is_trusted(device_id, device_token):
+            return True, None
+        normalized = normalize_code(access_code)
+        supplied = code_digest(normalized, b"lumen-local-v1")
+        if normalized and secure_equal(self.local_code_digest, supplied):
+            return True, self.trust_store.pair(device_id, device_name)
+        return False, None
 
     async def close(self) -> None:
         if self.remote_task:
@@ -208,6 +223,27 @@ class HostRuntime:
                         kind = message.get("type")
                         peer_id = str(message.get("peer_id", ""))
                         if kind == "peer_joined":
+                            authorized, issued_token = self.authorize_device(
+                                str(message.get("device_id", "")),
+                                str(message.get("device_name", "Lumen device")),
+                                str(message.get("device_token", "")),
+                                str(message.get("access_code", "")),
+                            )
+                            if not authorized:
+                                await self.send_remote({
+                                    "type": "error",
+                                    "peer_id": peer_id,
+                                    "message": "This device is not paired. Enter the pairing code shown by the host to pair it.",
+                                })
+                                await self.send_remote({"type": "peer_closed", "peer_id": peer_id})
+                                continue
+                            if issued_token:
+                                await self.send_remote({
+                                    "type": "device_trusted",
+                                    "peer_id": peer_id,
+                                    "device_id": str(message.get("device_id", "")),
+                                    "token": issued_token,
+                                })
                             await self.start_peer(
                                 peer_id,
                                 self.send_remote,
@@ -276,7 +312,7 @@ def create_host_app(
         yield
         await runtime.close()
 
-    app = FastAPI(title="Lumen Host", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Lumen Host", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -299,12 +335,20 @@ def create_host_app(
             "allow_input": config.allow_input,
             "addresses": _lan_addresses(),
             "port": config.port,
-            "version": "0.1.0",
+            "version": __version__,
         }
 
     @app.get("/api/health")
     async def health():
         return {"ok": True, "uptime_seconds": int(time.time() - runtime.started_at)}
+
+    @app.get("/api/trusted-devices")
+    async def trusted_devices():
+        return {"devices": runtime.trust_store.list_devices()}
+
+    @app.delete("/api/trusted-devices/{device_id}")
+    async def revoke_trusted_device(device_id: str):
+        return {"ok": runtime.trust_store.revoke(device_id)}
 
     @app.websocket("/ws/local")
     async def local_signaling(websocket: WebSocket):
@@ -316,12 +360,27 @@ def create_host_app(
                 await websocket.close(code=1009)
                 return
             message = json.loads(raw)
-            code = normalize_code(str(message.get("access_code", "")))
-            supplied = code_digest(code, b"lumen-local-v1")
-            if not secure_equal(runtime.local_code_digest, supplied):
-                await websocket.send_json({"type": "error", "message": "That access code is not correct."})
+            device_id = str(message.get("device_id", ""))
+            device_name = str(message.get("device_name", "Lumen device"))
+            authorized, issued_token = runtime.authorize_device(
+                device_id,
+                device_name,
+                str(message.get("device_token", "")),
+                str(message.get("access_code", "")),
+            )
+            if not authorized:
+                await websocket.send_json({
+                    "type": "error",
+                    "message": "This device is not paired. Enter the pairing code shown by the host to pair it.",
+                })
                 await websocket.close(code=1008)
                 return
+            if issued_token:
+                await websocket.send_json({
+                    "type": "device_trusted",
+                    "device_id": device_id,
+                    "token": issued_token,
+                })
             await websocket.send_json({"type": "joined", "host_name": config.name, "ice_servers": []})
 
             async def send(payload: dict[str, Any]) -> None:
