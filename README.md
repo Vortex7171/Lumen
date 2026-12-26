@@ -40,7 +40,7 @@ Download and extract `Lumen-linux-x86_64.tar.gz`, then run:
 
 ```bash
 chmod +x Lumen
-./Lumen host
+./Lumen
 ```
 
 ### Windows
@@ -99,14 +99,14 @@ Caddy obtains HTTPS certificates for `DOMAIN`. Make sure DNS, the VPS/provider f
 On the computer being shared:
 
 ```bash
-LUMEN_RELAY_URL=https://relay.example.com ./Lumen host
+LUMEN_RELAY_URL=https://relay.example.com ./Lumen
 ```
 
 On Windows PowerShell:
 
 ```powershell
 $env:LUMEN_RELAY_URL = 'https://relay.example.com'
-.\Lumen.exe host
+.\Lumen.exe
 ```
 
 Alternatively, use the CLI option `--relay https://relay.example.com`. The host maintains an outbound WSS connection to the relay, so it does not need a manually configured inbound port forward.
@@ -120,10 +120,10 @@ Open `https://relay.example.com` in a browser, enter the Host ID and access code
 Remote control is disabled by default. To permit it, start the host with:
 
 ```bash
-./Lumen host --allow-input
+./Lumen --allow-input
 ```
 
-For internet use, include `--relay https://relay.example.com` as well. On the client, enable **Control** during a session. Host-side opt-in is mandatory; client-side opt-in alone cannot override it. Only enable input for people you trust. OS permissions may be required, and Wayland/macOS privacy controls can limit input support.
+For internet use, include `--relay https://relay.example.com` as well. The bundled executable starts in host mode automatically; do not append the `host` subcommand. On the client, enable **Control** during a session. Host-side opt-in is mandatory; client-side opt-in alone cannot override it. Only enable input for people you trust. OS permissions may be required, and Wayland/macOS privacy controls can limit input support.
 
 ## Run the signalling service without Docker
 
