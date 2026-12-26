@@ -13,12 +13,17 @@
   const streamError = $('stream-error');
   const status = $('stream-status');
   const controlToggle = $('control-enabled');
+  let audioAvailable = false;
+  let activeEncoder = "software";
+  const routeLabel = (route) => `${route} · ${activeEncoder.toUpperCase()} · ${audioAvailable ? "Audio" : "Video only"}`;
   let localHost = false;
   let socket = null;
   let pc = null;
   let inputChannel = null;
   let peerId = null;
   let inputAvailable = false;
+  let remoteStream = null;
+  let forceMediaRelay = false;
   let statsTimer = null;
   let lastBytes = 0;
   let lastStatsAt = 0;
@@ -106,9 +111,18 @@
     socket = null;
     pc = null;
     inputChannel = null;
+    remoteStream = null;
+    forceMediaRelay = false;
     video.srcObject = null;
     peerId = null;
     inputAvailable = false;
+    audioAvailable = false;
+    activeEncoder = "software";
+    video.muted = false;
+    video.volume = 1;
+    $('audio-mute-button').disabled = true;
+    $('audio-mute-button').textContent = 'Mute';
+    $('audio-volume').disabled = true;
     window.__joinedIceServers = [];
     lastBytes = 0;
     lastStatsAt = 0;
@@ -132,9 +146,11 @@
         const report = await pc.getStats();
         let inbound = null;
         let pair = null;
+        const candidates = new Map();
         report.forEach((item) => {
           if (item.type === 'inbound-rtp' && (item.kind === 'video' || item.mediaType === 'video')) inbound = item;
           if (item.type === 'candidate-pair' && item.state === 'succeeded' && (item.nominated || item.selected)) pair = item;
+          if (item.type === 'local-candidate' || item.type === 'remote-candidate') candidates.set(item.id, item);
         });
         const now = performance.now();
         const bytes = inbound?.bytesReceived || 0;
@@ -143,7 +159,13 @@
         lastBytes = bytes;
         const fps = inbound?.framesPerSecond ? `${Math.round(inbound.framesPerSecond)} fps` : '— fps';
         const rtt = pair?.currentRoundTripTime ? `${Math.round(pair.currentRoundTripTime * 1000)} ms` : '— ms';
-        $('stats-panel').innerHTML = `${fps}<br>${mbps} Mbps<br>${rtt} RTT<br>${pc.connectionState}`;
+        const localCandidate = pair ? candidates.get(pair.localCandidateId) : null;
+        const remoteCandidate = pair ? candidates.get(pair.remoteCandidateId) : null;
+        const viaTurn = localCandidate?.candidateType === 'relay' || remoteCandidate?.candidateType === 'relay';
+        if (!localHost && pc.connectionState === 'connected') {
+          $('stream-route').textContent = routeLabel(viaTurn ? 'Relayed through TURN' : 'Direct WebRTC path');
+        }
+        $('stats-panel').innerHTML = `${fps}<br>${mbps} Mbps<br>${rtt} RTT<br>${viaTurn ? 'TURN relay' : 'Direct path'}<br>${pc.connectionState}`;
       } catch (_) {}
     }, 1000);
   }
@@ -174,31 +196,53 @@
     }
     if (message.type === 'joined') {
       peerId = message.peer_id || 'local';
+      forceMediaRelay = Boolean(message.force_media_relay) && !localHost;
       $('stream-name').textContent = message.host_name || 'Remote computer';
-      $('stream-route').textContent = localHost ? 'Direct local network' : 'Negotiating peer-to-peer connection';
+      $('stream-route').textContent = routeLabel(localHost
+        ? 'Direct local network'
+        : forceMediaRelay ? 'Using your encrypted TURN media relay' : 'Negotiating the best route');
       status.textContent = 'Creating encrypted stream…';
       return;
     }
     if (message.type === 'offer') {
       if (pc) pc.close();
       inputAvailable = Boolean(message.input_available);
+      audioAvailable = Boolean(message.audio_available);
+      activeEncoder = String(message.video_encoder || "software").toLowerCase();
+      $('audio-mute-button').disabled = !audioAvailable;
+      $('audio-volume').disabled = !audioAvailable;
+      video.volume = Number($('audio-volume').value || 1);
       const rtcConfig = { iceServers: message.ice_servers || [] };
-      // Browser-side relay sends ICE servers with the join response. Local mode intentionally uses none.
+      // Internet sessions can be pinned to TURN. LAN sessions intentionally remain direct.
       if (!rtcConfig.iceServers.length && window.__joinedIceServers) rtcConfig.iceServers = window.__joinedIceServers;
+      if (forceMediaRelay && rtcConfig.iceServers.length) rtcConfig.iceTransportPolicy = 'relay';
+      remoteStream = new MediaStream();
       pc = new RTCPeerConnection(rtcConfig);
       pc.ontrack = (event) => {
-        video.srcObject = event.streams[0] || new MediaStream([event.track]);
+        if (!remoteStream) remoteStream = new MediaStream();
+        if (!remoteStream.getTracks().some((track) => track.id === event.track.id)) {
+          remoteStream.addTrack(event.track);
+        }
+        video.srcObject = remoteStream;
+        video.muted = false;
         video.play().catch(() => {});
         placeholder.classList.add('hidden');
-        status.textContent = 'Streaming';
-        $('stream-route').textContent = localHost ? 'Direct local network' : 'Peer-to-peer WebRTC';
+        status.textContent = message.audio_error
+          ? 'Video streaming · audio unavailable'
+          : audioAvailable ? 'Video + audio streaming' : 'Video streaming';
+        $('stream-route').textContent = routeLabel(localHost
+          ? 'Direct local network'
+          : forceMediaRelay ? 'Relayed through TURN' : 'Finding the best WebRTC route');
       };
+      if (message.audio_error) console.warn('Lumen audio capture warning:', message.audio_error);
       pc.ondatachannel = (event) => {
         if (event.channel.label === 'input') inputChannel = event.channel;
       };
       pc.onconnectionstatechange = () => {
         status.textContent = pc?.connectionState === 'connected' ? 'Streaming' : `Connection ${pc?.connectionState || 'closed'}`;
-        if (pc?.connectionState === 'failed') showError('A direct connection could not be established. Check that a TURN server is configured on the relay.');
+        if (pc?.connectionState === 'failed') showError(forceMediaRelay
+          ? 'The TURN media relay could not establish a path. Check that TURN ports and the external IP are configured.'
+          : 'The connection failed. Check the network and confirm that a TURN media relay is configured for internet access.');
       };
       await pc.setRemoteDescription({ type: message.sdp_type || 'offer', sdp: message.sdp });
       const answer = await pc.createAnswer();
@@ -224,6 +268,10 @@
     streamError.classList.add('hidden');
     window.__joinedIceServers = [];
     inputAvailable = false;
+    audioAvailable = false;
+    activeEncoder = "software";
+    forceMediaRelay = false;
+    remoteStream = null;
     peerId = null;
     placeholder.classList.remove('hidden');
     $('stream-name').textContent = direct ? 'Local computer' : 'Remote computer';
@@ -316,6 +364,15 @@
     if (!document.fullscreenElement) target.requestFullscreen?.(); else document.exitFullscreen?.();
   });
   $('stats-button').addEventListener('click', () => $('stats-panel').classList.toggle('hidden'));
+  $('audio-mute-button').addEventListener('click', () => {
+    video.muted = !video.muted;
+    $('audio-mute-button').textContent = video.muted ? 'Unmute' : 'Mute';
+  });
+  $('audio-volume').addEventListener('input', () => {
+    video.volume = Number($('audio-volume').value);
+    if (video.volume > 0) video.muted = false;
+    $('audio-mute-button').textContent = video.muted ? 'Unmute' : 'Mute';
+  });
   controlToggle.addEventListener('change', () => {
     if (controlToggle.checked && !inputAvailable) {
       controlToggle.checked = false;

@@ -1,0 +1,45 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from lumen import capture
+
+
+def test_available_video_encoders_reports_supported_ffmpeg_codecs(monkeypatch):
+    monkeypatch.setattr(capture, "_ffmpeg_executable", lambda: "ffmpeg")
+    monkeypatch.setattr(
+        capture.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            stdout=" V....D h264_nvenc\n V....D h264_qsv\n",
+            stderr="",
+        ),
+    )
+    assert capture.available_video_encoders() == {"nvenc", "qsv"}
+
+
+def test_automatic_encoder_falls_back_to_software(monkeypatch):
+    frame = np.zeros((32, 32, 3), dtype=np.uint8)
+    software_track = object()
+    monkeypatch.setattr(capture, "_ffmpeg_executable", lambda: "ffmpeg")
+    monkeypatch.setattr(capture, "_grab_screen", lambda _width: frame)
+    monkeypatch.setattr(capture, "available_video_encoders", lambda: set())
+    monkeypatch.setattr(capture.DesktopVideoTrack, "create", lambda _width: software_track)
+
+    assert capture.create_video_track(preferred_encoder="auto") is software_track
+
+
+def test_explicit_hardware_encoder_reports_missing_ffmpeg_codec(monkeypatch):
+    frame = np.zeros((32, 32, 3), dtype=np.uint8)
+    monkeypatch.setattr(capture, "_ffmpeg_executable", lambda: "ffmpeg")
+    monkeypatch.setattr(capture, "_grab_screen", lambda _width: frame)
+    monkeypatch.setattr(capture, "available_video_encoders", lambda: set())
+
+    with pytest.raises(RuntimeError, match="h264_nvenc"):
+        capture.create_video_track(preferred_encoder="nvenc")
+
+
+def test_annex_b_start_code_parser_handles_three_and_four_byte_prefixes():
+    data = bytearray(b"\x00\x00\x01\x67abc\x00\x00\x00\x01\x68def")
+    assert capture._start_codes(data) == [(0, 3), (7, 4)]

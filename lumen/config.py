@@ -99,6 +99,8 @@ class HostConfig:
     relay_url: str | None = None
     allow_input: bool = False
     max_width: int = 1920
+    capture_audio: bool = False
+    video_encoder: str = "auto"
 
     @classmethod
     def from_env(cls, **overrides: object) -> "HostConfig":
@@ -111,6 +113,8 @@ class HostConfig:
             "relay_url": os.getenv("LUMEN_RELAY_URL") or None,
             "allow_input": os.getenv("LUMEN_ALLOW_INPUT", "0").lower() in {"1", "true", "yes"},
             "max_width": int(os.getenv("LUMEN_MAX_WIDTH", "1920")),
+            "capture_audio": os.getenv("LUMEN_CAPTURE_AUDIO", "0").lower() in {"1", "true", "yes"},
+            "video_encoder": os.getenv("LUMEN_VIDEO_ENCODER", "auto").strip().lower(),
         }
         values.update(overrides)
         return cls(**values)  # type: ignore[arg-type]
@@ -125,6 +129,7 @@ class RelayConfig:
     turn_ttl: int = 3600
     max_hosts: int = 10000
     max_message_bytes: int = 256 * 1024
+    force_media_relay: bool = False
 
     @classmethod
     def from_env(cls) -> "RelayConfig":
@@ -137,12 +142,18 @@ class RelayConfig:
                 f"turn:{turn_host}:{turn_port}?transport=udp",
                 f"turn:{turn_host}:{turn_port}?transport=tcp",
             )
+        turn_secret = os.getenv("TURN_SHARED_SECRET") or None
+        force_media_relay = (
+            bool(turn_urls and turn_secret)
+            and os.getenv("FORCE_MEDIA_RELAY", "1").lower() in {"1", "true", "yes"}
+        )
         return cls(
             stun_urls=stun,
             turn_urls=turn_urls,
             turn_realm=os.getenv("TURN_REALM", "lumen"),
-            turn_shared_secret=os.getenv("TURN_SHARED_SECRET") or None,
+            turn_shared_secret=turn_secret,
             turn_ttl=max(300, int(os.getenv("TURN_CREDENTIAL_TTL", "3600"))),
             max_hosts=max(1, int(os.getenv("MAX_HOSTS", "10000"))),
             max_message_bytes=max(4096, int(os.getenv("MAX_SIGNAL_MESSAGE_BYTES", str(256 * 1024)))),
+            force_media_relay=force_media_relay,
         )

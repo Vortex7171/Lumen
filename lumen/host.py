@@ -105,8 +105,8 @@ class HostRuntime:
         ice_servers: list[dict[str, Any]] | None = None,
     ) -> None:
         try:
-            from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection
-            from .capture import DesktopVideoTrack
+            from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender
+            from .capture import DesktopAudioTrack, create_video_track
         except ImportError as exc:
             await send({"type": "error", "peer_id": peer_id, "message": f"Streaming engine unavailable: {exc}"})
             return
@@ -131,9 +131,33 @@ class HostRuntime:
             pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=rtc_servers))
             self.peers[peer_id] = pc
 
+        video_track = None
+        audio_track = None
+        audio_error = ""
         try:
-            track = DesktopVideoTrack.create(self.config.max_width)
-            pc.addTrack(track)
+            video_track = create_video_track(self.config.max_width, self.config.video_encoder)
+            if getattr(video_track, "hardware_encoder", None):
+                video_transceiver = pc.addTransceiver(video_track, direction="sendonly")
+                h264_codecs = [
+                    codec
+                    for codec in RTCRtpSender.getCapabilities("video").codecs
+                    if codec.mimeType.lower() == "video/h264"
+                ]
+                if not h264_codecs:
+                    raise RuntimeError(
+                        "The WebRTC client does not expose an H.264 decoder. "
+                        "Use Automatic or Software encoding instead."
+                    )
+                video_transceiver.setCodecPreferences(h264_codecs)
+            else:
+                pc.addTrack(video_track)
+            if self.config.capture_audio:
+                try:
+                    audio_track = DesktopAudioTrack.create()
+                    pc.addTrack(audio_track)
+                except Exception as exc:
+                    audio_error = str(exc)[:240]
+                    logger.warning("System audio capture is unavailable: %s", audio_error)
             channel = pc.createDataChannel("input", ordered=True)
 
             @channel.on("message")
@@ -162,6 +186,9 @@ class HostRuntime:
                     "sdp": pc.localDescription.sdp,
                     "sdp_type": pc.localDescription.type,
                     "input_available": self.config.allow_input,
+                    "audio_available": audio_track is not None,
+                    "audio_error": audio_error,
+                    "video_encoder": getattr(video_track, "hardware_encoder", "software"),
                 }
             )
         except Exception as exc:

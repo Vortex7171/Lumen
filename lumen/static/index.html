@@ -69,6 +69,8 @@
         <div class="stream-toolbar">
           <div class="stream-device"><span class="online-dot"></span><div><strong id="stream-name">Remote computer</strong><span id="stream-route">Establishing secure connection…</span></div></div>
           <div class="stream-actions">
+            <label class="volume-control" for="audio-volume"><span>Volume</span><input id="audio-volume" type="range" min="0" max="1" step="0.05" value="1" disabled /></label>
+            <button id="audio-mute-button" class="icon-button audio-button" type="button" title="Mute audio" disabled>Mute</button>
             <label class="control-toggle"><input id="control-enabled" type="checkbox"/><span class="toggle-ui"></span><span>Control</span></label>
             <button id="stats-button" class="icon-button" type="button" title="Toggle statistics">⌁</button>
             <button id="fullscreen-button" class="icon-button" type="button" title="Fullscreen">⛶</button>
