@@ -523,3 +523,25 @@ class DesktopAudioTrack:
                     super().stop()
 
         return _Track()
+
+
+
+def media_capabilities() -> dict[str, object]:
+    """Describe the FFmpeg and system-output audio features available on this computer."""
+    executable = _ffmpeg_executable()
+    encoders = sorted(available_video_encoders())
+    audio_name = ""
+    audio_error = ""
+    try:
+        import soundcard as sc
+
+        speaker = sc.default_speaker()
+        audio_name = str(getattr(speaker, "name", "") or "Default output device")
+    except (ImportError, OSError, RuntimeError) as exc:
+        audio_error = str(exc)[:180]
+    return {
+        "ffmpeg": executable or "",
+        "hardware_encoders": encoders,
+        "audio_output": audio_name,
+        "audio_error": audio_error,
+    }

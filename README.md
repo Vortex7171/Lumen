@@ -1,10 +1,10 @@
-# Lumen
+# Lumen 0.3.0 preview
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
 Lumen is designed to feel simple: save your computers once, connect directly over your LAN, and use your self-hosted rendezvous plus TURN media-relay stack for internet connections.
 
-## What is in 0.2.2
+## What's new in 0.3.0 preview
 
 - Native desktop shell with a saved-computer library, connection screen and host settings.
 - Embedded WebRTC viewer using Qt WebEngine.
@@ -12,12 +12,13 @@ Lumen is designed to feel simple: save your computers once, connect directly ove
 - Account-free pairing: enter the pairing code shown by the host once. Lumen issues a unique token for that device; the host can view and revoke paired devices.
 - Direct local-network WebRTC sessions that do not need a relay.
 - Internet sessions that can force media through a TURN relay deployed alongside the rendezvous service. TURN forwards the encrypted WebRTC media packets.
-- Automatic hardware-encoder detection for NVIDIA NVENC, Intel Quick Sync, AMD AMF, Linux VAAPI and Apple VideoToolbox, with software fallback.
-- Optional system-output audio streaming.
+- Hardware H.264 encoding options for NVIDIA NVENC, Intel Quick Sync, AMD AMF, Linux VAAPI and Apple VideoToolbox, with automatic probing and software fallback.
+- Optional system-output audio streaming, with viewer mute and volume controls.
+- A Media Check in Settings that reports detected FFmpeg hardware encoders and the default audio output device.
 - Standalone Windows and Linux rendezvous executables, plus a Docker deployment that includes coturn for media relay.
 - Windows, Linux, macOS Apple Silicon and macOS Intel desktop build jobs.
 
-This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture are newly added and need real-device testing across drivers and operating systems.
+This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture are newly added and need real-device testing across drivers and operating systems. This is a test preview, not a feature-complete replacement for Moonlight or Parsec.
 
 ## Downloads
 
@@ -120,7 +121,7 @@ pyinstaller --clean --noconfirm relay.spec
 
 - No public Lumen relay is operated by this repository.
 - System speaker loopback is supported through SoundCard; availability depends on the operating system's audio backend and permissions. Microphone streaming is not included.
-- Hardware H.264 encoding uses an FFmpeg build that includes the relevant encoder (for example `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_vaapi` or `h264_videotoolbox`). Automatic mode probes the device and falls back to software when unavailable.
+- Hardware H.264 encoding requires an FFmpeg build that includes the relevant encoder (for example `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_vaapi` or `h264_videotoolbox`). The Media Check reports which encoders the current FFmpeg build contains; actual driver/device initialization is tested when a stream starts. Automatic mode falls back to software when an encoder is unavailable.
 - Automatic LAN discovery and UPnP are not implemented.
 - There is no adaptive bitrate or multi-viewer support yet.
 - The desktop app embeds the current WebRTC viewer in Qt WebEngine; the transport and viewer are not yet a fully native GPU-rendered client.

@@ -32,7 +32,7 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.2.2"
+        default: "0.3.0-preview.1"
 
 permissions:
   contents: write
@@ -179,7 +179,7 @@ jobs:
           elif [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.2.2"
+            TAG="v0.3.0-preview.1"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
@@ -188,5 +188,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Lumen ${{ steps.tag.outputs.tag }}
           generate_release_notes: true
+          prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
           files: release-assets/*
           fail_on_unmatched_files: true

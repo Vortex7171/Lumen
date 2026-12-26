@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .capture import media_capabilities
 from .config import DEFAULT_HOST_PORT, HostConfig, user_config_dir
 from .host import _lan_addresses, create_host_app
 
@@ -416,7 +417,17 @@ class MainWindow(QMainWindow):
         encoder_form.addRow("Video encoder", self.video_encoder)
         form.addLayout(encoder_form)
 
-        streaming_note = QLabel("Automatic mode tests available hardware encoders and falls back safely. System audio captures the current speaker output, not the microphone.")
+        media_check_row = QHBoxLayout()
+        self.media_check_button = QPushButton("Check media support")
+        self.media_check_button.clicked.connect(self.check_media_support)
+        media_check_row.addWidget(self.media_check_button)
+        self.media_check_status = QLabel("Check this computer's FFmpeg encoders and audio output.")
+        self.media_check_status.setObjectName("muted")
+        self.media_check_status.setWordWrap(True)
+        media_check_row.addWidget(self.media_check_status, 1)
+        form.addLayout(media_check_row)
+
+        streaming_note = QLabel("Automatic mode tests available hardware encoders and falls back safely. System audio captures the current speaker output, not the microphone. The selected encoder is used when hosting.")
         streaming_note.setObjectName("muted")
         streaming_note.setWordWrap(True)
         form.addWidget(streaming_note)
@@ -694,6 +705,32 @@ class MainWindow(QMainWindow):
         else:
             self.stop_host()
         self.refresh_host_status()
+
+    def check_media_support(self) -> None:
+        self.media_check_button.setEnabled(False)
+        self.media_check_status.setText("Checking FFmpeg and audio devices…")
+        try:
+            result = media_capabilities()
+            ffmpeg = os.path.basename(str(result["ffmpeg"])) if result["ffmpeg"] else "not found"
+            encoder_names = {
+                "nvenc": "NVIDIA NVENC",
+                "qsv": "Intel Quick Sync",
+                "amf": "AMD AMF",
+                "vaapi": "VAAPI",
+                "videotoolbox": "Apple VideoToolbox",
+            }
+            encoders = [encoder_names.get(name, name) for name in result["hardware_encoders"]]
+            encoder_text = ", ".join(encoders) if encoders else "none detected (software fallback available)"
+            audio_text = str(result["audio_output"]) or (
+                f"unavailable: {result['audio_error']}" if result["audio_error"] else "not detected"
+            )
+            self.media_check_status.setText(
+                f"FFmpeg: {ffmpeg}\nHardware: {encoder_text}\nAudio output: {audio_text}"
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.media_check_status.setText(f"Media check failed: {str(exc)[:160]}")
+        finally:
+            self.media_check_button.setEnabled(True)
 
     def start_host(self) -> None:
         if self.host_server is not None:

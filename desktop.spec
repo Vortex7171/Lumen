@@ -67,7 +67,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "Lumen",
             "CFBundleName": "Lumen",
-            "CFBundleShortVersionString": "0.2.2",
+            "CFBundleShortVersionString": "0.3.0",
             "NSHighResolutionCapable": True,
         },
     )

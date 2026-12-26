@@ -68,3 +68,27 @@ def test_hardware_encoder_writes_all_partial_pipe_writes():
 
     assert pipe.data == b"abcdefghij"
     assert pipe.flush_count == 1
+
+
+
+def test_media_capabilities_reports_ffmpeg_and_audio_backend(monkeypatch):
+    monkeypatch.setattr(capture, "_ffmpeg_executable", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(capture, "available_video_encoders", lambda: {"nvenc", "qsv"})
+
+    class Speaker:
+        name = "Test speakers"
+
+    class FakeSoundCard:
+        @staticmethod
+        def default_speaker():
+            return Speaker()
+
+    import sys
+
+    monkeypatch.setitem(sys.modules, "soundcard", FakeSoundCard)
+    result = capture.media_capabilities()
+
+    assert result["ffmpeg"] == "/usr/bin/ffmpeg"
+    assert result["hardware_encoders"] == ["nvenc", "qsv"]
+    assert result["audio_output"] == "Test speakers"
+    assert result["audio_error"] == ""
