@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="description" content="Lumen — fast, local-first remote desktop streaming." />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <title>Lumen</title>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Lumen home">
+        <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 7.5 13.7 25h4.6L27 7.5h-5.2L16 19 10.2 7.5z"/><path d="M5 7.5h5.2L16 19l5.8-11.5H27" class="brand-cut"/></svg></span>
+        <span>vortex<span class="brand-light">stream</span></span>
+      </a>
+      <div class="topbar-right">
+        <span class="version-tag">EARLY ACCESS · 0.1.0</span>
+        <span id="service-indicator" class="service-indicator"><i></i> Checking service</span>
+      </div>
+    </header>
+
+    <main>
+      <section id="home-view" class="home-view">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-line"></span> YOUR DESKTOP, ANYWHERE</div>
+          <h1>Pick up where<br/><span>you left off.</span></h1>
+          <p class="hero-subtitle">Low-latency desktop streaming. Direct on your network, peer-to-peer over the internet, with relay fallback when needed.</p>
+        </div>
+
+        <div class="connect-card">
+          <div class="card-heading">
+            <div>
+              <div class="card-eyebrow">NEW CONNECTION</div>
+              <h2>Connect to a computer</h2>
+            </div>
+            <div class="connection-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+          </div>
+
+          <div id="local-notice" class="local-notice hidden">
+            <span class="notice-icon">⌂</span>
+            <div><strong>Local host detected</strong><span>This page is served by a Lumen host. Connect directly without an internet relay.</span></div>
+          </div>
+
+          <form id="connect-form" autocomplete="off">
+            <label for="host-id" id="host-id-label">HOST ID</label>
+            <input id="host-id" name="host-id" type="text" inputmode="text" spellcheck="false" placeholder="e.g. a1b2c3d4e5f6" maxlength="20" required />
+            <label for="access-code">ACCESS CODE</label>
+            <input id="access-code" name="access-code" type="text" inputmode="text" spellcheck="false" placeholder="ABCD-EFGH-JKLM" maxlength="14" required />
+            <div class="form-footnote"><span class="lock-icon">⌑</span> The access code is generated on the host and is not your account password.</div>
+            <button class="primary-button" id="connect-button" type="submit"><span>Connect</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h12m-5-5 5 5-5 5"/></svg></button>
+          </form>
+
+          <div class="connect-divider"><span></span><b>OR</b><span></span></div>
+          <button id="direct-button" class="secondary-button" type="button"><span class="wifi-icon">⌁</span> Connect to this computer over LAN</button>
+          <p class="card-smallprint">No account required. Only connect to computers you own or have permission to access.</p>
+        </div>
+
+        <div class="feature-strip">
+          <div class="feature"><span class="feature-icon">⌁</span><div><strong>LAN first</strong><span>Direct local streaming</span></div></div>
+          <div class="feature"><span class="feature-icon">↗</span><div><strong>Peer-to-peer</strong><span>Direct internet path where possible</span></div></div>
+          <div class="feature"><span class="feature-icon">◇</span><div><strong>Your relay</strong><span>Self-hostable fallback</span></div></div>
+        </div>
+      </section>
+
+      <section id="stream-view" class="stream-view hidden">
+        <div class="stream-toolbar">
+          <div class="stream-device"><span class="online-dot"></span><div><strong id="stream-name">Remote computer</strong><span id="stream-route">Establishing secure connection…</span></div></div>
+          <div class="stream-actions">
+            <label class="control-toggle"><input id="control-enabled" type="checkbox"/><span class="toggle-ui"></span><span>Control</span></label>
+            <button id="stats-button" class="icon-button" type="button" title="Toggle statistics">⌁</button>
+            <button id="fullscreen-button" class="icon-button" type="button" title="Fullscreen">⛶</button>
+            <button id="disconnect-button" class="disconnect-button" type="button">Disconnect</button>
+          </div>
+        </div>
+        <div class="video-stage" id="video-stage">
+          <video id="remote-video" autoplay playsinline></video>
+          <div id="stream-placeholder" class="stream-placeholder"><div class="spinner"></div><strong>Connecting to computer</strong><span>Negotiating a direct encrypted stream…</span></div>
+          <div id="stats-panel" class="stats-panel hidden"></div>
+          <div id="stream-error" class="stream-error hidden"></div>
+        </div>
+        <div class="stream-footer"><span id="stream-status">Connecting</span><span>ESC to exit fullscreen</span></div>
+      </section>
+    </main>
+
+    <footer class="footer"><span>LUMEN <span class="footer-muted">· LOCAL-FIRST REMOTE DESKTOP</span></span><span>Open source · Encrypted media transport</span></footer>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

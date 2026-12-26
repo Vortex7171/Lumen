@@ -1,0 +1,9 @@
+{$DOMAIN} {
+    encode zstd gzip
+    reverse_proxy relay:8787
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
+}

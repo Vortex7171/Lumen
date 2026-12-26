@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import RelayConfig
+from .ice import ice_server_payload
+from .security import code_digest, normalize_code, valid_access_code, valid_host_id, new_peer_id, secure_equal
+
+logger = logging.getLogger("lumen.relay")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+@dataclass
+class HostEntry:
+    websocket: WebSocket
+    host_id: str
+    name: str
+    access_digest: bytes
+    connected_at: float
+    active_peer: str | None = None
+    send_lock: asyncio.Lock | None = None
+
+    async def send(self, payload: dict[str, Any]) -> None:
+        if self.send_lock is None:
+            self.send_lock = asyncio.Lock()
+        async with self.send_lock:
+            await self.websocket.send_json(payload)
+
+
+@dataclass
+class ClientEntry:
+    websocket: WebSocket
+    peer_id: str
+    host_id: str
+    connected_at: float
+    send_lock: asyncio.Lock | None = None
+
+    async def send(self, payload: dict[str, Any]) -> None:
+        if self.send_lock is None:
+            self.send_lock = asyncio.Lock()
+        async with self.send_lock:
+            await self.websocket.send_json(payload)
+
+
+class RelayRuntime:
+    def __init__(self, config: RelayConfig) -> None:
+        self.config = config
+        self.hosts: dict[str, HostEntry] = {}
+        self.clients: dict[str, ClientEntry] = {}
+        self.lock = asyncio.Lock()
+        self.pepper = os.getenv("RELAY_CODE_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
+        self.failed_joins: dict[str, list[float]] = {}
+
+    def _allowed_join_attempt(self, address: str) -> bool:
+        now = time.monotonic()
+        attempts = [stamp for stamp in self.failed_joins.get(address, []) if now - stamp < 60]
+        self.failed_joins[address] = attempts
+        return len(attempts) < 12
+
+    def _record_failed_join(self, address: str) -> None:
+        self.failed_joins.setdefault(address, []).append(time.monotonic())
+
+    async def disconnect_host(self, host_id: str, expected: HostEntry | None = None) -> None:
+        async with self.lock:
+            entry = self.hosts.get(host_id)
+            if entry is None or (expected is not None and entry is not expected):
+                return
+            self.hosts.pop(host_id, None)
+            peer_id = entry.active_peer
+            client = self.clients.pop(peer_id, None) if peer_id else None
+        if client:
+            with suppress(Exception):
+                await client.send({"type": "error", "message": "The host disconnected."})
+                await client.websocket.close(code=1011)
+
+    async def disconnect_client(self, peer_id: str, expected: ClientEntry | None = None) -> None:
+        async with self.lock:
+            entry = self.clients.get(peer_id)
+            if entry is None or (expected is not None and entry is not expected):
+                return
+            self.clients.pop(peer_id, None)
+            host = self.hosts.get(entry.host_id)
+            if host and host.active_peer == peer_id:
+                host.active_peer = None
+        if host:
+            with suppress(Exception):
+                await host.send({"type": "peer_left", "peer_id": peer_id})
+
+    async def host_socket(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        entry: HostEntry | None = None
+        try:
+            raw = await asyncio.wait_for(websocket.receive_text(), timeout=12)
+            if len(raw.encode("utf-8")) > self.config.max_message_bytes:
+                await websocket.close(code=1009)
+                return
+            message = json.loads(raw)
+            if message.get("op") != "register":
+                await websocket.send_json({"type": "error", "message": "Expected host registration."})
+                await websocket.close(code=1008)
+                return
+            host_id = str(message.get("host_id", ""))
+            name = str(message.get("name", "Desktop")).strip()[:64] or "Desktop"
+            access_code = normalize_code(str(message.get("access_code", "")))
+            if not valid_host_id(host_id) or not valid_access_code(access_code):
+                await websocket.send_json({"type": "error", "message": "Invalid host ID or access code format."})
+                await websocket.close(code=1008)
+                return
+            async with self.lock:
+                if host_id not in self.hosts and len(self.hosts) >= self.config.max_hosts:
+                    await websocket.send_json({"type": "error", "message": "Relay host capacity reached."})
+                    await websocket.close(code=1013)
+                    return
+                if host_id in self.hosts:
+                    await websocket.send_json({"type": "error", "message": "This host ID is already connected."})
+                    await websocket.close(code=1008)
+                    return
+                entry = HostEntry(
+                    websocket=websocket,
+                    host_id=host_id,
+                    name=name,
+                    access_digest=code_digest(access_code, self.pepper),
+                    connected_at=time.time(),
+                    send_lock=asyncio.Lock(),
+                )
+                self.hosts[host_id] = entry
+            await websocket.send_json({"type": "registered", "host_id": host_id})
+            logger.info("Host registered: %s (%s)", name, host_id)
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw.encode("utf-8")) > self.config.max_message_bytes:
+                    await websocket.close(code=1009)
+                    break
+                packet = json.loads(raw)
+                kind = packet.get("type")
+                peer_id = str(packet.get("peer_id", ""))
+                async with self.lock:
+                    client = self.clients.get(peer_id) if entry.active_peer == peer_id else None
+                if kind in {"offer", "error"} and client:
+                    # Only bounded session-description messages are forwarded; the relay never sees media.
+                    await client.send(packet)
+                elif kind == "peer_closed" and client:
+                    await client.send({"type": "error", "message": "The host ended the session."})
+                    await self.disconnect_client(peer_id, client)
+        except WebSocketDisconnect:
+            pass
+        except asyncio.TimeoutError:
+            with suppress(Exception):
+                await websocket.close(code=1008)
+        except Exception as exc:
+            logger.info("Host websocket ended: %s", exc)
+        finally:
+            if entry:
+                await self.disconnect_host(entry.host_id, entry)
+
+    async def client_socket(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        entry: ClientEntry | None = None
+        address = websocket.client.host if websocket.client else "unknown"
+        try:
+            raw = await asyncio.wait_for(websocket.receive_text(), timeout=12)
+            if len(raw.encode("utf-8")) > self.config.max_message_bytes:
+                await websocket.close(code=1009)
+                return
+            packet = json.loads(raw)
+            if packet.get("op") != "join":
+                await websocket.send_json({"type": "error", "message": "Expected join request."})
+                await websocket.close(code=1008)
+                return
+            host_id = str(packet.get("host_id", ""))
+            access_code = normalize_code(str(packet.get("access_code", "")))
+            if not self._allowed_join_attempt(address):
+                await websocket.send_json({"type": "error", "message": "Too many attempts. Try again in one minute."})
+                await websocket.close(code=1008)
+                return
+            if not valid_host_id(host_id) or not valid_access_code(access_code):
+                self._record_failed_join(address)
+                await websocket.send_json({"type": "error", "message": "Invalid host ID or access code."})
+                await websocket.close(code=1008)
+                return
+            peer_id = new_peer_id()
+            async with self.lock:
+                host = self.hosts.get(host_id)
+                supplied = code_digest(access_code, self.pepper)
+                if host is None or not secure_equal(host.access_digest, supplied):
+                    self._record_failed_join(address)
+                    await websocket.send_json({"type": "error", "message": "Host not found or access code is incorrect."})
+                    await websocket.close(code=1008)
+                    return
+                if host.active_peer:
+                    await websocket.send_json({"type": "error", "message": "That computer is already in a session."})
+                    await websocket.close(code=1013)
+                    return
+                entry = ClientEntry(websocket, peer_id, host_id, time.time(), asyncio.Lock())
+                self.clients[peer_id] = entry
+                host.active_peer = peer_id
+            ice_servers = ice_server_payload(self.config, f"{host_id}-{peer_id}")
+            await websocket.send_json({"type": "joined", "host_name": host.name, "peer_id": peer_id, "ice_servers": ice_servers})
+            await host.send({"type": "peer_joined", "peer_id": peer_id, "ice_servers": ice_servers})
+            logger.info("Client joined host %s", host_id)
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw.encode("utf-8")) > self.config.max_message_bytes:
+                    await websocket.close(code=1009)
+                    break
+                message = json.loads(raw)
+                kind = message.get("type")
+                async with self.lock:
+                    current_host = self.hosts.get(host_id)
+                    can_forward = current_host is host and host.active_peer == peer_id
+                if kind == "answer" and can_forward:
+                    await host.send({
+                        "type": "answer",
+                        "peer_id": peer_id,
+                        "sdp": str(message.get("sdp", ""))[: self.config.max_message_bytes],
+                        "sdp_type": "answer",
+                    })
+                elif kind == "close":
+                    break
+        except WebSocketDisconnect:
+            pass
+        except asyncio.TimeoutError:
+            with suppress(Exception):
+                await websocket.close(code=1008)
+        except Exception as exc:
+            logger.info("Client websocket ended: %s", exc)
+        finally:
+            if entry:
+                await self.disconnect_client(entry.peer_id, entry)
+
+
+def create_relay_app(config: RelayConfig | None = None) -> FastAPI:
+    runtime = RelayRuntime(config or RelayConfig.from_env())
+    app = FastAPI(title="Lumen Rendezvous", version="0.1.0")
+    app.state.runtime = runtime
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/")
+    async def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/manifest.webmanifest")
+    async def manifest():
+        return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/api/health")
+    async def health():
+        async with runtime.lock:
+            return {"ok": True, "online_hosts": len(runtime.hosts), "active_sessions": len(runtime.clients)}
+
+    @app.get("/api/hosts/{host_id}")
+    async def host_status(host_id: str):
+        async with runtime.lock:
+            host = runtime.hosts.get(host_id)
+            if host is None:
+                return {"online": False}
+            return {"online": True, "name": host.name, "busy": bool(host.active_peer)}
+
+    @app.websocket("/v1/signal/host")
+    async def signal_host(websocket: WebSocket):
+        await runtime.host_socket(websocket)
+
+    @app.websocket("/v1/signal/client")
+    async def signal_client(websocket: WebSocket):
+        await runtime.client_socket(websocket)
+
+    return app
+
+
+def run_relay(host: str = "0.0.0.0", port: int = 8787) -> None:
+    import uvicorn
+
+    uvicorn.run(create_relay_app(), host=host, port=port, log_level="info")

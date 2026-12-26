@@ -1,0 +1,275 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const home = $('home-view');
+  const stream = $('stream-view');
+  const form = $('connect-form');
+  const hostInput = $('host-id');
+  const codeInput = $('access-code');
+  const connectButton = $('connect-button');
+  const directButton = $('direct-button');
+  const serviceIndicator = $('service-indicator');
+  const video = $('remote-video');
+  const placeholder = $('stream-placeholder');
+  const streamError = $('stream-error');
+  const status = $('stream-status');
+  const controlToggle = $('control-enabled');
+  let localHost = false;
+  let socket = null;
+  let pc = null;
+  let inputChannel = null;
+  let peerId = null;
+  let inputAvailable = false;
+  let statsTimer = null;
+  let lastBytes = 0;
+  let lastStatsAt = 0;
+  let lastPointerSend = 0;
+
+  const setService = (kind, message) => {
+    serviceIndicator.className = `service-indicator ${kind || ''}`;
+    serviceIndicator.innerHTML = `<i></i> ${message}`;
+  };
+
+  fetch('/api/health', { cache: 'no-store' }).then(async (response) => {
+    if (!response.ok) throw new Error('offline');
+    const data = await response.json();
+    setService('online', localHost ? 'Local host ready' : 'Relay online');
+    if (typeof data.online_hosts === 'number') setService('online', `${data.online_hosts} host${data.online_hosts === 1 ? '' : 's'} online`);
+  }).catch(() => setService('', 'Ready to connect'));
+
+  fetch('/api/info', { cache: 'no-store' }).then(async (response) => {
+    if (!response.ok) return;
+    const info = await response.json();
+    localHost = true;
+    $('local-notice').classList.remove('hidden');
+    $('host-id-label').textContent = 'HOST ID (REMOTE CONNECTION)';
+    hostInput.value = info.host_id || '';
+    hostInput.readOnly = true;
+    directButton.textContent = 'Connect directly to this computer';
+    setService('online', 'Local host ready');
+  }).catch(() => { localHost = false; });
+
+  function showError(message) {
+    streamError.textContent = message || 'The connection failed.';
+    streamError.classList.remove('hidden');
+    placeholder.classList.add('hidden');
+    status.textContent = 'Connection failed';
+  }
+
+  function stopStats() {
+    if (statsTimer) clearInterval(statsTimer);
+    statsTimer = null;
+  }
+
+  async function disconnect() {
+    stopStats();
+    try { socket?.send(JSON.stringify({ type: 'close' })); } catch (_) {}
+    try { socket?.close(); } catch (_) {}
+    try { pc?.close(); } catch (_) {}
+    socket = null;
+    pc = null;
+    inputChannel = null;
+    video.srcObject = null;
+    peerId = null;
+    inputAvailable = false;
+    window.__joinedIceServers = [];
+    lastBytes = 0;
+    lastStatsAt = 0;
+    home.classList.remove('hidden');
+    stream.classList.add('hidden');
+    controlToggle.checked = false;
+    $('stats-panel').classList.add('hidden');
+    streamError.classList.add('hidden');
+  }
+
+  function sendInput(payload) {
+    if (!controlToggle.checked || !inputAvailable || !inputChannel || inputChannel.readyState !== 'open') return;
+    try { inputChannel.send(JSON.stringify(payload)); } catch (_) {}
+  }
+
+  async function startStats() {
+    stopStats();
+    statsTimer = setInterval(async () => {
+      if (!pc) return;
+      try {
+        const report = await pc.getStats();
+        let inbound = null;
+        let pair = null;
+        report.forEach((item) => {
+          if (item.type === 'inbound-rtp' && (item.kind === 'video' || item.mediaType === 'video')) inbound = item;
+          if (item.type === 'candidate-pair' && item.state === 'succeeded' && (item.nominated || item.selected)) pair = item;
+        });
+        const now = performance.now();
+        const bytes = inbound?.bytesReceived || 0;
+        const mbps = lastStatsAt ? ((bytes - lastBytes) * 8 / Math.max(1, now - lastStatsAt) / 1000).toFixed(1) : '—';
+        lastStatsAt = now;
+        lastBytes = bytes;
+        const fps = inbound?.framesPerSecond ? `${Math.round(inbound.framesPerSecond)} fps` : '— fps';
+        const rtt = pair?.currentRoundTripTime ? `${Math.round(pair.currentRoundTripTime * 1000)} ms` : '— ms';
+        $('stats-panel').innerHTML = `${fps}<br>${mbps} Mbps<br>${rtt} RTT<br>${pc.connectionState}`;
+      } catch (_) {}
+    }, 1000);
+  }
+
+  async function waitForIceGathering(connection) {
+    if (connection.iceGatheringState === 'complete') return;
+    await Promise.race([
+      new Promise((resolve) => connection.addEventListener('icegatheringstatechange', () => {
+        if (connection.iceGatheringState === 'complete') resolve();
+      })),
+      new Promise((resolve) => setTimeout(resolve, 8000)),
+    ]);
+  }
+
+  async function onMessage(message) {
+    if (message.type === 'error') {
+      showError(message.message);
+      return;
+    }
+    if (message.type === 'joined') {
+      peerId = message.peer_id || 'local';
+      $('stream-name').textContent = message.host_name || 'Remote computer';
+      $('stream-route').textContent = localHost ? 'Direct local network' : 'Negotiating peer-to-peer connection';
+      status.textContent = 'Creating encrypted stream…';
+      return;
+    }
+    if (message.type === 'offer') {
+      if (pc) pc.close();
+      inputAvailable = Boolean(message.input_available);
+      const rtcConfig = { iceServers: message.ice_servers || [] };
+      // Browser-side relay sends ICE servers with the join response. Local mode intentionally uses none.
+      if (!rtcConfig.iceServers.length && window.__joinedIceServers) rtcConfig.iceServers = window.__joinedIceServers;
+      pc = new RTCPeerConnection(rtcConfig);
+      pc.ontrack = (event) => {
+        video.srcObject = event.streams[0] || new MediaStream([event.track]);
+        video.play().catch(() => {});
+        placeholder.classList.add('hidden');
+        status.textContent = 'Streaming';
+        $('stream-route').textContent = localHost ? 'Direct local network' : 'Peer-to-peer WebRTC';
+      };
+      pc.ondatachannel = (event) => {
+        if (event.channel.label === 'input') inputChannel = event.channel;
+      };
+      pc.onconnectionstatechange = () => {
+        status.textContent = pc?.connectionState === 'connected' ? 'Streaming' : `Connection ${pc?.connectionState || 'closed'}`;
+        if (pc?.connectionState === 'failed') showError('A direct connection could not be established. Check that a TURN server is configured on the relay.');
+      };
+      await pc.setRemoteDescription({ type: message.sdp_type || 'offer', sdp: message.sdp });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await waitForIceGathering(pc);
+      socket.send(JSON.stringify({ type: 'answer', sdp: pc.localDescription.sdp }));
+      startStats();
+      return;
+    }
+  }
+
+  async function connect({ direct = false } = {}) {
+    if (socket || pc) await disconnect();
+    streamError.classList.add('hidden');
+    window.__joinedIceServers = [];
+    inputAvailable = false;
+    peerId = null;
+    placeholder.classList.remove('hidden');
+    $('stream-name').textContent = direct ? 'Local computer' : 'Remote computer';
+    $('stream-route').textContent = 'Establishing connection…';
+    $('stream-status').textContent = 'Connecting';
+    home.classList.add('hidden');
+    stream.classList.remove('hidden');
+    connectButton.disabled = true;
+    let endpoint;
+    if (direct) {
+      endpoint = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/local`;
+    } else {
+      endpoint = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v1/signal/client`;
+    }
+    try {
+      socket = new WebSocket(endpoint);
+      socket.onopen = () => {
+        if (direct) {
+          socket.send(JSON.stringify({ access_code: codeInput.value }));
+        } else {
+          socket.send(JSON.stringify({ op: 'join', host_id: hostInput.value.trim().toLowerCase(), access_code: codeInput.value.trim().toUpperCase() }));
+        }
+      };
+      socket.onmessage = async (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          if (message.ice_servers) window.__joinedIceServers = message.ice_servers;
+          await onMessage(message);
+        } catch (error) {
+          console.error(error);
+          showError(`Could not process the streaming handshake: ${error.message}`);
+        }
+      };
+      socket.onerror = () => showError('Could not reach the host or relay service. Check the address and try again.');
+      socket.onclose = () => {
+        if (pc && pc.connectionState !== 'connected') showError('The signalling connection closed before streaming started.');
+      };
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      connectButton.disabled = false;
+    }
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!codeInput.value.trim()) return;
+    if (localHost) connect({ direct: true });
+    else if (hostInput.value.trim()) connect({ direct: false });
+  });
+  directButton.addEventListener('click', () => {
+    if (!localHost) {
+      const lanUrl = window.prompt('Enter the host LAN address (for example http://192.168.1.20:47821):');
+      if (!lanUrl) return;
+      try {
+        const parsed = new URL(lanUrl);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Use an http:// or https:// address.');
+        window.location.assign(parsed.toString());
+      } catch (error) {
+        window.alert(error.message || 'That address is not valid.');
+      }
+      return;
+    }
+    if (!codeInput.value.trim()) {
+      codeInput.focus();
+      codeInput.placeholder = 'Enter the code shown on the host';
+      return;
+    }
+    connect({ direct: true });
+  });
+  $('disconnect-button').addEventListener('click', disconnect);
+  $('fullscreen-button').addEventListener('click', () => {
+    const target = $('video-stage');
+    if (!document.fullscreenElement) target.requestFullscreen?.(); else document.exitFullscreen?.();
+  });
+  $('stats-button').addEventListener('click', () => $('stats-panel').classList.toggle('hidden'));
+  controlToggle.addEventListener('change', () => {
+    if (controlToggle.checked && !inputAvailable) {
+      controlToggle.checked = false;
+      status.textContent = 'Host has remote control disabled';
+    }
+  });
+  video.addEventListener('mousemove', (event) => {
+    const now = performance.now();
+    if (now - lastPointerSend < 33) return;
+    lastPointerSend = now;
+    const rect = video.getBoundingClientRect();
+    sendInput({ event: 'move', x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height });
+  });
+  video.addEventListener('mousedown', (event) => {
+    if (event.button === 0) sendInput({ event: 'click', button: 'left' });
+    if (event.button === 1) sendInput({ event: 'click', button: 'middle' });
+    if (event.button === 2) sendInput({ event: 'click', button: 'right' });
+  });
+  video.addEventListener('contextmenu', (event) => event.preventDefault());
+  video.addEventListener('wheel', (event) => sendInput({ event: 'scroll', delta: Math.sign(event.deltaY) * -2 }), { passive: true });
+  document.addEventListener('keydown', (event) => {
+    if (stream.classList.contains('hidden') || ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+    const map = { Enter: 'enter', Escape: 'escape', Tab: 'tab', Backspace: 'backspace', Delete: 'delete', ' ': 'space', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown' };
+    const key = map[event.key] || (/^F([1-9]|1[0-2])$/.test(event.key) ? event.key.toLowerCase() : null);
+    if (key) { event.preventDefault(); sendInput({ event: 'key', key }); }
+    else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) sendInput({ event: 'text', value: event.key });
+  });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+})();

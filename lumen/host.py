@@ -1,0 +1,376 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import socket
+import sys
+import time
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit, urlunsplit
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import HostConfig
+from .security import normalize_code, secure_equal, code_digest
+
+logger = logging.getLogger("lumen.host")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _lan_addresses() -> list[str]:
+    found: set[str] = set()
+    try:
+        for item in socket.getaddrinfo(socket.gethostname(), None, family=socket.AF_INET):
+            ip = item[4][0]
+            if not ip.startswith("127."):
+                found.add(ip)
+    except OSError:
+        pass
+    # A UDP socket reveals the preferred outbound interface without sending any packet.
+    with suppress(OSError):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("192.0.2.1", 9))
+        ip = sock.getsockname()[0]
+        if not ip.startswith("127."):
+            found.add(ip)
+        sock.close()
+    return sorted(found)
+
+
+def _ws_url(base: str, role: str, host_id: str) -> str:
+    parsed = urlsplit(base)
+    scheme = "wss" if parsed.scheme in {"https", "wss"} else "ws"
+    if parsed.scheme not in {"http", "https", "ws", "wss"}:
+        raise ValueError("Relay URL must start with http(s):// or ws(s)://")
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/v1/signal"):
+        path += "/v1/signal"
+    return urlunsplit((scheme, parsed.netloc, f"{path}/{role}", "", ""))
+
+
+class HostRuntime:
+    def __init__(self, config: HostConfig) -> None:
+        self.config = config
+        self.peers: dict[str, Any] = {}
+        self.lock = asyncio.Lock()
+        self.remote_task: asyncio.Task | None = None
+        self.remote_ws: Any = None
+        self.remote_send_lock = asyncio.Lock()
+        self.started_at = time.time()
+        self.local_code_digest = code_digest(config.access_code, b"lumen-local-v1")
+
+    async def close(self) -> None:
+        if self.remote_task:
+            self.remote_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.remote_task
+        async with self.lock:
+            peers = list(self.peers.values())
+            self.peers.clear()
+        for pc in peers:
+            with suppress(Exception):
+                await pc.close()
+
+    async def send_remote(self, payload: dict[str, Any]) -> None:
+        if self.remote_ws is None:
+            raise RuntimeError("Not connected to rendezvous server")
+        async with self.remote_send_lock:
+            await self.remote_ws.send(json.dumps(payload, separators=(",", ":")))
+
+    async def start_peer(
+        self,
+        peer_id: str,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        ice_servers: list[dict[str, Any]] | None = None,
+    ) -> None:
+        try:
+            from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection
+            from .capture import DesktopVideoTrack
+        except ImportError as exc:
+            await send({"type": "error", "peer_id": peer_id, "message": f"Streaming engine unavailable: {exc}"})
+            return
+
+        async with self.lock:
+            if self.peers:
+                await send({"type": "error", "peer_id": peer_id, "message": "This host is already in a streaming session."})
+                return
+            rtc_servers = []
+            for server in ice_servers or []:
+                urls = server.get("urls") or []
+                if isinstance(urls, str):
+                    urls = [urls]
+                if urls:
+                    rtc_servers.append(
+                        RTCIceServer(
+                            urls=urls,
+                            username=server.get("username"),
+                            credential=server.get("credential"),
+                        )
+                    )
+            pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=rtc_servers))
+            self.peers[peer_id] = pc
+
+        try:
+            track = DesktopVideoTrack.create(self.config.max_width)
+            pc.addTrack(track)
+            channel = pc.createDataChannel("input", ordered=True)
+
+            @channel.on("message")
+            def on_input(message: str | bytes) -> None:
+                if not self.config.allow_input or not isinstance(message, str) or len(message) > 2048:
+                    return
+                try:
+                    payload = json.loads(message)
+                    if isinstance(payload, dict):
+                        asyncio.create_task(asyncio.to_thread(_apply_input, payload))
+                except Exception:
+                    logger.debug("Ignored invalid input event", exc_info=True)
+
+            @pc.on("connectionstatechange")
+            async def on_connection_state_change() -> None:
+                logger.info("Peer %s connection state: %s", peer_id, pc.connectionState)
+                if pc.connectionState in {"failed", "closed"}:
+                    await self.drop_peer(peer_id)
+
+            offer = await pc.createOffer()
+            await pc.setLocalDescription(offer)
+            await send(
+                {
+                    "type": "offer",
+                    "peer_id": peer_id,
+                    "sdp": pc.localDescription.sdp,
+                    "sdp_type": pc.localDescription.type,
+                    "input_available": self.config.allow_input,
+                }
+            )
+        except Exception as exc:
+            logger.exception("Could not create streaming offer")
+            await self.drop_peer(peer_id)
+            with suppress(Exception):
+                await send({"type": "error", "peer_id": peer_id, "message": f"Could not start screen capture: {str(exc)[:160]}"})
+
+    async def accept_answer(self, peer_id: str, sdp: str, sdp_type: str = "answer") -> None:
+        async with self.lock:
+            pc = self.peers.get(peer_id)
+        if pc is None:
+            raise ValueError("No active session for that peer")
+        from aiortc import RTCSessionDescription
+
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type))
+
+    async def drop_peer(self, peer_id: str) -> None:
+        async with self.lock:
+            pc = self.peers.pop(peer_id, None)
+        if pc is not None:
+            with suppress(Exception):
+                await pc.close()
+
+    async def remote_loop(self) -> None:
+        if not self.config.relay_url:
+            return
+        try:
+            from websockets.asyncio.client import connect
+        except ImportError as exc:
+            logger.error("WebSocket client library missing: %s", exc)
+            return
+        url = _ws_url(self.config.relay_url, "host", self.config.host_id)
+        delay = 2.0
+        while True:
+            try:
+                logger.info("Connecting to rendezvous service %s", url)
+                async with connect(url, ping_interval=20, ping_timeout=20, max_size=256 * 1024) as ws:
+                    self.remote_ws = ws
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "op": "register",
+                                "host_id": self.config.host_id,
+                                "name": self.config.name,
+                                "access_code": self.config.access_code,
+                            }
+                        )
+                    )
+                    first = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                    if first.get("type") != "registered":
+                        raise RuntimeError(first.get("message", "Relay rejected registration"))
+                    logger.info("Registered with relay as %s", self.config.host_id)
+                    delay = 2.0
+                    async for raw in ws:
+                        if not isinstance(raw, str) or len(raw) > 256 * 1024:
+                            continue
+                        message = json.loads(raw)
+                        kind = message.get("type")
+                        peer_id = str(message.get("peer_id", ""))
+                        if kind == "peer_joined":
+                            await self.start_peer(
+                                peer_id,
+                                self.send_remote,
+                                message.get("ice_servers", []),
+                            )
+                        elif kind == "answer":
+                            try:
+                                await self.accept_answer(peer_id, message.get("sdp", ""), message.get("sdp_type", "answer"))
+                            except Exception as exc:
+                                logger.warning("Rejected remote answer: %s", exc)
+                        elif kind == "peer_left":
+                            await self.drop_peer(peer_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Relay connection lost: %s", exc)
+            finally:
+                self.remote_ws = None
+                async with self.lock:
+                    peer_ids = list(self.peers)
+                for peer_id in peer_ids:
+                    await self.drop_peer(peer_id)
+            await asyncio.sleep(delay)
+            delay = min(30.0, delay * 1.8)
+
+
+def _apply_input(payload: dict[str, Any]) -> None:
+    """Apply a small allow-listed input protocol; only enabled by explicit host flag."""
+    try:
+        import pyautogui
+
+        event = payload.get("event")
+        if event == "move":
+            x = max(0, min(1, float(payload.get("x", 0))))
+            y = max(0, min(1, float(payload.get("y", 0))))
+            width, height = pyautogui.size()
+            pyautogui.moveTo(int(x * (width - 1)), int(y * (height - 1)), duration=0)
+        elif event == "click" and payload.get("button") in {"left", "right", "middle"}:
+            pyautogui.click(button=payload["button"])
+        elif event == "scroll":
+            pyautogui.scroll(max(-8, min(8, int(payload.get("delta", 0)))))
+        elif event == "key" and payload.get("key") in {
+            "enter", "escape", "tab", "backspace", "delete", "space", "up", "down", "left", "right",
+            "home", "end", "pageup", "pagedown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
+            "f9", "f10", "f11", "f12", "shift", "ctrl", "alt", "meta",
+        }:
+            pyautogui.press(payload["key"])
+        elif event == "text":
+            value = str(payload.get("value", ""))[:128]
+            if value.isprintable():
+                pyautogui.write(value, interval=0)
+    except Exception:
+        logger.debug("Remote input could not be applied on this desktop", exc_info=True)
+
+
+def create_host_app(config: HostConfig | None = None) -> FastAPI:
+    config = config or HostConfig.from_env()
+    runtime = HostRuntime(config)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if config.relay_url:
+            runtime.remote_task = asyncio.create_task(runtime.remote_loop(), name="lumen-relay")
+        yield
+        await runtime.close()
+
+    app = FastAPI(title="Lumen Host", version="0.1.0", lifespan=lifespan)
+    app.state.runtime = runtime
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/")
+    async def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/manifest.webmanifest")
+    async def manifest():
+        return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/api/info")
+    async def info():
+        return {
+            "name": config.name,
+            "host_id": config.host_id,
+            "host_mode": "host-and-client",
+            "relay_enabled": bool(config.relay_url),
+            "allow_input": config.allow_input,
+            "addresses": _lan_addresses(),
+            "port": config.port,
+            "version": "0.1.0",
+        }
+
+    @app.get("/api/health")
+    async def health():
+        return {"ok": True, "uptime_seconds": int(time.time() - runtime.started_at)}
+
+    @app.websocket("/ws/local")
+    async def local_signaling(websocket: WebSocket):
+        await websocket.accept()
+        peer_id = "local"
+        try:
+            raw = await asyncio.wait_for(websocket.receive_text(), timeout=15)
+            if len(raw) > 4096:
+                await websocket.close(code=1009)
+                return
+            message = json.loads(raw)
+            code = normalize_code(str(message.get("access_code", "")))
+            supplied = code_digest(code, b"lumen-local-v1")
+            if not secure_equal(runtime.local_code_digest, supplied):
+                await websocket.send_json({"type": "error", "message": "That access code is not correct."})
+                await websocket.close(code=1008)
+                return
+            await websocket.send_json({"type": "joined", "host_name": config.name, "ice_servers": []})
+
+            async def send(payload: dict[str, Any]) -> None:
+                await websocket.send_json(payload)
+
+            await runtime.start_peer(peer_id, send, [])
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw) > 256 * 1024:
+                    await websocket.close(code=1009)
+                    return
+                packet = json.loads(raw)
+                if packet.get("type") == "answer":
+                    await runtime.accept_answer(peer_id, str(packet.get("sdp", "")), str(packet.get("sdp_type", "answer")))
+                elif packet.get("type") == "close":
+                    break
+        except WebSocketDisconnect:
+            pass
+        except asyncio.TimeoutError:
+            with suppress(Exception):
+                await websocket.close(code=1008)
+        except Exception as exc:
+            logger.info("Local session ended: %s", exc)
+            with suppress(Exception):
+                await websocket.send_json({"type": "error", "message": str(exc)[:200]})
+        finally:
+            await runtime.drop_peer(peer_id)
+
+    return app
+
+
+def run_host(config: HostConfig | None = None) -> None:
+    import uvicorn
+
+    config = config or HostConfig.from_env()
+    app = create_host_app(config)
+    print("\nLumen host is starting")
+    print(f"  Computer:   {config.name}")
+    print(f"  Host ID:    {config.host_id}")
+    print(f"  Access code:{config.access_code}")
+    print(f"  Local URL:  http://127.0.0.1:{config.port}")
+    for address in _lan_addresses():
+        print(f"  LAN URL:    http://{address}:{config.port}")
+    print(f"  Remote:     {'enabled' if config.relay_url else 'not configured'}")
+    print(f"  Input:      {'enabled' if config.allow_input else 'disabled (view only)'}")
+    print("\nKeep the access code private. Press Ctrl+C to stop.\n")
+    if os.getenv("LUMEN_NO_BROWSER", "0").lower() not in {"1", "true", "yes"}:
+        has_desktop = os.name == "nt" or sys.platform == "darwin" or bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+        if has_desktop:
+            import threading
+            import webbrowser
+
+            threading.Timer(1.2, lambda: webbrowser.open(f"http://127.0.0.1:{config.port}")).start()
+    uvicorn.run(app, host=config.bind, port=config.port, log_level="info", access_log=False)
