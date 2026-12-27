@@ -1,4 +1,4 @@
-# Lumen 0.3.0 preview
+# Lumen 0.3.0
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
@@ -20,20 +20,17 @@ Lumen is designed to feel simple: save your computers once, connect directly ove
 
 This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture are newly added and need real-device testing across drivers and operating systems. This is a test preview, not a feature-complete replacement for Moonlight or Parsec.
 
-## Current development branch improvements
+## Included in 0.3.0
 
-The unreleased `feature/lumen-product-polish` branch adds a Home overview, clearer Home/Devices/Host/Settings navigation, automatically persisted host preferences, and a last-opened-device summary. It also introduces the Lumen SVG brand mark, PNG icon sizes from 16×16 through 512×512, a Windows ICO, a Linux desktop-entry installer, and a branded PWA manifest.
+- A Home overview, clearer navigation, persisted host preferences and saved-device summaries.
+- Original Lumen SVG, PNG and Windows ICO branding, plus a Linux desktop-entry installer.
+- WebRTC diagnostics for FPS, received bitrate, RTT, jitter, packet loss, decode time, resolution and selected route.
+- Direct-first ICE connectivity with IPv4/IPv6 candidate support, UDP NAT-traversal checks and a self-hosted TURN fallback.
+- Configurable TURN credentials for operators who already run a TURN provider, although the recommended deployment is your own VPS.
+- A one-retry recovery attempt after a failed WebRTC session.
+- A self-hosted signalling and coturn deployment with generated secrets, health reporting and VPS setup instructions.
 
-The streaming diagnostics overlay now reports FPS, received bitrate, round-trip time, jitter, packet loss, average decode time, frame dimensions, selected route and connection state. Internet ICE now prefers a direct peer-to-peer path and keeps TURN available as fallback; set `FORCE_MEDIA_RELAY=1` to require TURN.
-
-Install the source-tree Linux launcher after installing Lumen with its desktop extra:
-
-```bash
-sh packaging/linux/install-desktop.sh
-```
-
-This branch does not yet implement every item in the long-term product roadmap. In particular, it does not add microphone streaming, adaptive bitrate, virtual displays, multiple concurrent viewers, automatic LAN discovery, native Windows capture/input, AV1/HDR, or a new custom QUIC transport. The existing WebRTC transport, host capture pipeline, and trust model are retained.
-
+The release keeps the existing Python/PySide6, Qt WebEngine and aiortc/WebRTC architecture. It is an early release rather than a feature-equivalent replacement for Moonlight or Parsec. Microphone passthrough, adaptive bitrate control, virtual displays, multiple concurrent viewers, AV1/HDR and a custom QUIC transport are not included in this release.
 ## Downloads
 
 Open [Lumen Releases](https://github.com/Vortex7171/Lumen/releases).
@@ -82,39 +79,42 @@ No Lumen account or public account service is required. The saved-computer list 
 
 ## LAN versus internet
 
-**LAN:** Add the host's local URL. WebRTC media goes directly between the two computers; a relay is not needed.
+**LAN:** Add the host's local URL. Media travels directly between the two computers; no VPS or TURN server is needed.
 
-**Internet:** Use your own Lumen relay deployment with coturn. The rendezvous service handles device pairing and WebRTC negotiation. When `TURN_HOST` and `TURN_SHARED_SECRET` are configured, Lumen gathers direct ICE candidates first and uses TURN as a fallback by default. Set `FORCE_MEDIA_RELAY=1` to force internet media through the TURN server on your relay host. Video and audio remain end-to-end encrypted with WebRTC DTLS-SRTP. The standalone `Lumen-Relay` executable is the rendezvous/signalling process; it needs a TURN service such as coturn alongside it to forward media.
+**Internet:** Both computers connect to your own Lumen VPS rendezvous URL over HTTPS/WSS. The VPS exchanges the WebRTC offer/answer and ICE information. WebRTC then tries a direct UDP path first: STUN discovers mapped addresses and ICE connectivity checks attempt UDP hole punching. When that succeeds, video/audio media goes directly between the computers and does not pass through your VPS. If the NATs or firewalls prevent a direct path, the clients use the coturn TURN service on your VPS as the fallback. TURN forwards encrypted WebRTC media packets, so relayed sessions consume your VPS bandwidth.
 
-For a managed public TURN fallback, Lumen's rendezvous server also accepts provider-issued credentials through `TURN_URLS`, `TURN_USERNAME` and `TURN_CREDENTIAL`. Metered Open Relay advertises a free monthly allowance, but you must obtain your own credentials and respect its quota/terms. Example URL sets should be copied from the provider dashboard; do not commit credentials or bake a shared account key into the desktop app. These are provider TURN credentials only: Lumen continues to use its own rendezvous/signalling service. See [Metered Open Relay](https://www.metered.ca/tools/openrelay/).
+The public STUN endpoints in the default configuration are only for address discovery. They do **not** carry Lumen media and are not your signalling or TURN relay. There are no third-party free TURN relay credentials or shared public media relays bundled with Lumen. The signalling service and TURN relay are intended to run on your VPS.
 
-IPv6 is supported by the WebRTC ICE path and the host now detects and displays usable IPv6 LAN addresses. To bind the local web host on IPv6, start it with `LUMEN_BIND=::` (or `lumen host --bind ::`) and allow the selected port through the host firewall. Use `[IPv6-address]:47821` URL notation. Binding to `::` behavior for IPv4-mapped connections depends on the operating system; use a separate IPv4 bind/listener if your OS keeps IPv6-only sockets. IPv6 availability still depends on the ISP, router and firewall.
+### Deploy the VPS relay
 
-There is no public Lumen relay service deployed by this repository. A public service needs an operator, public DNS, TLS, TURN bandwidth, monitoring and abuse controls.
+For a Linux VPS with Docker Engine and the Docker Compose plugin:
 
-## Self-host the signalling relay
-
-### Windows server
-
-Extract `Lumen-relay-windows-x86_64.zip`, open PowerShell in that folder, then run:
-
-```powershell
-.\Lumen-Relay.exe --bind 0.0.0.0 --port 8787
-```
-
-### Linux server
-
-Extract `Lumen-relay-linux-x86_64.tar.gz`, then run:
+1. Point a DNS `A` record for your relay hostname at the VPS public IPv4 address. Add an `AAAA` record too when your VPS has working public IPv6.
+2. Open the firewall for TCP 80 and 443, TCP+UDP 3478, and UDP 49160–49200. Keep SSH open.
+3. Run the setup script:
 
 ```bash
-tar -xzf Lumen-relay-linux-x86_64.tar.gz
-chmod +x Lumen-Relay
-./Lumen-Relay --bind 0.0.0.0 --port 8787
+cd deploy
+sudo ./bootstrap-vps.sh
 ```
 
-Set `RELAY_CODE_PEPPER` to a long random secret and configure `TURN_HOST`, `TURN_SHARED_SECRET` and `TURN_REALM` for coturn. The standalone executable provides rendezvous/signalling; run coturn on the same relay server (or on a reachable media-relay host) for internet video/audio transport. The Docker Compose deployment supports managed TURN credentials; to run the optional self-hosted coturn service, enable the `self-hosted-turn` profile. Put HTTPS/WSS in front of the rendezvous relay before exposing it to the internet.
+The script creates a private `.env` file with strong random TURN and signalling secrets, builds the Lumen rendezvous service, and starts Caddy plus coturn. It uses your VPS for both signalling and TURN; no external relay account is needed. Caddy obtains HTTPS for the signalling hostname automatically.
 
-The Docker Compose deployment in `deploy/` remains available and includes Caddy and coturn.
+Set `LUMEN_RELAY_URL=https://your-relay-hostname` on each host computer, enable hosting in Lumen, and connect using the Host ID and pairing code. Replace the hostname with the one you configured in DNS.
+
+By default, Lumen is **direct-first** (`FORCE_MEDIA_RELAY=0`): your VPS handles pairing/signalling, and TURN only carries media when direct UDP connectivity cannot be established. Set `FORCE_MEDIA_RELAY=1` only when you intentionally want all media to pass through your VPS.
+
+TURN runs in host-network mode so coturn can use the VPS network interfaces directly, including IPv6 where the host and firewall support it. For a VPS provider that places the machine behind address translation, set `TURN_EXTERNAL_IP` in `deploy/.env` to the provider's public address mapping and restart the stack. A provider's “unlimited traffic” label does not guarantee a particular throughput or latency; relayed video is limited by VPS CPU/network capacity and the plan's fair-use terms.
+
+Check the deployment with:
+
+```bash
+docker compose ps
+docker compose logs -f relay turn caddy
+curl https://your-relay-hostname/api/health
+```
+
+The health response reports whether TURN credentials are configured and whether the relay is direct-first or TURN-only. It does not expose secrets.
 
 ## Source build
 
@@ -140,11 +140,12 @@ pyinstaller --clean --noconfirm relay.spec
 - No public Lumen relay is operated by this repository.
 - System speaker loopback is supported through SoundCard; availability depends on the operating system's audio backend and permissions. Microphone streaming is not included.
 - Hardware H.264 encoding requires an FFmpeg build that includes the relevant encoder (for example `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_vaapi` or `h264_videotoolbox`). The Media Check reports which encoders the current FFmpeg build contains; actual driver/device initialization is tested when a stream starts. Automatic mode falls back to software when an encoder is unavailable.
-- Automatic LAN discovery and UPnP are not implemented.\n- ICE direct connectivity uses host/server-reflexive candidates and attempts UDP hole punching; symmetric NAT and restrictive firewalls still require a working TURN provider. A STUN server alone cannot relay media.
-- There is no adaptive bitrate or multi-viewer support yet.
+- Automatic LAN discovery and UPnP are not implemented.
+- UDP hole punching is attempted through WebRTC ICE. Symmetric NAT and restrictive firewalls can prevent direct connectivity, in which case the configured TURN relay is required. A STUN server alone cannot relay media.
+- Adaptive bitrate, microphone passthrough and multiple concurrent viewers are not implemented yet.
 - The desktop app embeds the current WebRTC viewer in Qt WebEngine; the transport and viewer are not yet a fully native GPU-rendered client.
 - macOS packages are unsigned previews and require Screen Recording permission for hosting.
-- Direct LAN pairing currently uses local WebSocket signalling. Use it only on a network you trust. For internet use, configure HTTPS/WSS on your relay.
+- Direct LAN pairing currently uses local WebSocket signalling. Use it only on a network you trust. For internet use, configure HTTPS/WSS on your own VPS relay.
 
 ## Security
 
