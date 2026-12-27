@@ -186,7 +186,7 @@
           `Video     ${resolution}`,
           `Route     ${viaTurn ? 'TURN relay' : 'Direct'}`,
           `State     ${pc.connectionState}`,
-        ].join('\\n');
+        ].join('\n');
       } catch (_) {}
     }, 1000);
   }
