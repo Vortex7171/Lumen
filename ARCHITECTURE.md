@@ -1,21 +1,33 @@
 # Lumen architecture
 
-- `lumen.host`: desktop host, local web UI, local WebSocket signalling and WebRTC peer lifecycle.
-- `lumen.capture`: MSS screen capture, FFmpeg-backed hardware H.264 tracks, aiortc software fallback and SoundCard system-output audio.
-- `lumen.relay`: rendezvous/signalling service. It authenticates a temporary access code and forwards WebRTC offer/answer messages.
-- `lumen.ice`: STUN/TURN configuration, short-lived coturn REST credentials, or provider-issued managed TURN credentials. STUN defaults include Cloudflare and Google endpoints. When TURN is configured, internet clients can be pinned to relay candidates so the TURN service on the relay deployment forwards media packets.
-- `lumen.static`: browser/PWA client shared by the host and relay pages.
+## Desktop application (0.3.1)
 
-## Connection paths
+- `desktop/`: Electron main process, isolated preload bridge and React + TypeScript renderer. This is the complete desktop workspace UI.
+- `lumen.desktop_service`: private loopback-only control-plane service launched by Electron. It owns the saved-computer library, settings, host lifecycle, media diagnostics and trusted-device administration.
+- `lumen.host`: host-side FastAPI service, local WebSocket signalling and WebRTC peer lifecycle.
+- `lumen.capture`: screen capture, FFmpeg-backed hardware H.264 tracks, aiortc software fallback and SoundCard system-output audio.
+- `lumen.relay`: rendezvous/signalling service. It authenticates a temporary pairing code and forwards WebRTC offer/answer messages.
+- `lumen.static`: compact connection and streaming view, shared by local hosts and the relay. The Electron desktop opens it in a separate isolated session window.
 
-1. Local: the viewer opens the host's LAN URL and negotiates a WebRTC peer connection directly. No cloud account, signalling service or relay is required.
-2. Direct internet: host and viewer connect outbound to the rendezvous service. ICE gathers direct candidates and attempts a peer-to-peer route first; short-lived TURN credentials are available as a fallback when direct connectivity cannot be established.
-3. Forced relay: setting `FORCE_MEDIA_RELAY=1` pins the viewer to relay candidates when valid TURN credentials are configured, so TURN forwards encrypted media packets. WebRTC DTLS-SRTP remains in place.\n4. IPv6: aiortc/browser ICE can gather IPv6 host and server-reflexive candidates when the OS interface and network permit it. The local HTTP host can be bound to `::`; the OS determines whether that socket also accepts IPv4-mapped connections.
+## Process boundaries
 
-## Trust boundaries
+1. Electron owns the visible desktop application and presentation state.
+2. A random per-launch secret authenticates Electron-to-Python requests over loopback HTTP. The secret is passed through the child process environment and is never persisted.
+3. The Python service owns configuration, saved devices, pairing/host lifecycle and media capability reporting.
+4. The stream session uses the existing WebRTC viewer and aiortc host implementation. Remote input remains disabled by default and requires host opt-in.
 
-- Host access codes are high-entropy temporary secrets and are stored as keyed digests by the rendezvous service.
-- Remote input is disabled unless explicitly enabled on the host and confirmed in the client.
-- The rendezvous service should be exposed through HTTPS/WSS. TURN media ports must be reachable on the relay host. TURN shared-secret material must never be committed to source control.
-- The standalone relay executable is not itself a TURN server; run coturn alongside it for relayed media. WebRTC DTLS-SRTP remains end-to-end encrypted through TURN.
-- Public relay deployments need rate limits, abuse controls, monitoring and operational policies beyond this prototype.
+## Streaming transport today
+
+- Local: the viewer opens the host's LAN URL and negotiates a WebRTC peer connection directly.
+- Direct internet: host and viewer connect outbound to the rendezvous service. ICE gathers direct candidates and attempts peer-to-peer connectivity first.
+- Relay fallback: short-lived TURN credentials are issued by the configured relay. TURN forwards encrypted WebRTC media packets when direct connectivity cannot be established.
+- The signalling relay does not receive or forward media in the normal direct path.
+- WebRTC media uses DTLS-SRTP. The VPS should be exposed through HTTPS/WSS, with TURN media ports open when fallback relay is required.
+
+## Native media-engine direction
+
+The 0.3.1 desktop rewrite does **not** claim a production C++ streaming engine. Replacing the working aiortc/WebRTC media path in the same release as a complete UI migration would make it too easy to ship a pretty shell with broken streaming.
+
+The next native-engine milestone should isolate platform capture, audio capture, H.264/AV1 encoding, ICE/DTLS-SRTP/RTP transport and OS input behind a versioned IPC interface. A C++ implementation should be built around FFmpeg plus a maintained WebRTC-compatible transport such as libdatachannel, with per-platform capture adapters. The React UI should only consume session state and media surfaces; it should not know which engine implementation is active.
+
+The native engine is not considered ready until there are automated codec/transport tests and real end-to-end sessions across LAN, direct internet and TURN fallback on Windows and Linux. The existing Python streaming path remains the fallback until those gates pass.

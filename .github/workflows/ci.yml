@@ -17,10 +17,14 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install test dependencies
-        run: python -m pip install -e ".[test]"
-      - name: Lint core, capture and config code
-        run: ruff check run_host.py run_relay.py lumen/capture.py lumen/config.py lumen/desktop.py lumen/relay.py lumen/trust.py tests/test_capture.py tests/test_config.py tests/test_relay.py tests/test_run_host.py tests/test_trust.py
-      - name: Check browser client JavaScript
+        run: python -m pip install -e ".[input,test,desktop]"
+      - name: Lint core, capture, config and desktop service
+        run: >-
+          ruff check run_host.py run_relay.py run_desktop_service.py
+          lumen/capture.py lumen/config.py lumen/desktop_service.py
+          lumen/relay.py lumen/trust.py tests/test_capture.py tests/test_config.py
+          tests/test_desktop_service.py tests/test_relay.py tests/test_run_host.py tests/test_trust.py
+      - name: Check browser streaming client
         run: node --check lumen/static/app.js
       - name: Validate VPS deployment files
         run: |
@@ -37,7 +41,7 @@ jobs:
           assert compose["services"]["relay"]["environment"]["FORCE_MEDIA_RELAY"] == "${FORCE_MEDIA_RELAY:-0}"
           print("VPS Compose configuration is valid.")
           PY
-      - name: Compile project and launchers
-        run: python -m compileall -q lumen run_desktop.py run_relay.py
-      - name: Run tests
+      - name: Compile Python services and launchers
+        run: python -m compileall -q lumen run_host.py run_relay.py run_desktop_service.py run_desktop.py
+      - name: Run test suite
         run: pytest -q

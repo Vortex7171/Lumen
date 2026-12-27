@@ -12,5 +12,9 @@ build/
 *.spec.bak
 .vscode/
 .DS_Store
-
 *.egg-info/
+desktop/node_modules/
+desktop/out/
+desktop/release/
+desktop/resources/backend/Lumen-Service
+desktop/resources/backend/Lumen-Service.exe
