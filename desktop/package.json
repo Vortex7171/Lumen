@@ -1,6 +1,6 @@
 {
   "name": "lumen-desktop",
-  "version": "0.4.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Lumen remote desktop client",
@@ -15,20 +15,20 @@
     "dist:mac": "electron-vite build && electron-builder --mac zip"
   },
   "dependencies": {
-    "lucide-react": "^1.96.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "^24.10.0",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.4.0",
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.1",
-    "electron-vite": "^6.0.0",
-    "typescript": "^7.1.2",
-    "vite": "^8.4.6"
+    "@types/node": "24.10.0",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1",
+    "electron-vite": "6.0.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
   },
   "build": {
     "appId": "app.lumen.desktop",
@@ -57,7 +57,7 @@
       "target": [
         "zip"
       ],
-      "icon": "../packaging/icons/lumen.ico"
+      "icon": "resources/lumen.ico"
     },
     "linux": {
       "target": [
