@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Install the Lumen relay plus a TURN server (for hole punching and relaying) on a Linux VPS.
 #   sudo ./install-relay.sh             install or update
+#   sudo PUBLIC_IP=1.2.3.4 TURN_MAX_PORT=49163 ./install-relay.sh   fixed address, few ports
 #   sudo ./install-relay.sh uninstall   remove the Lumen services
 # Uses its own config and services, so an existing coturn setup file is not overwritten.
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
+TURN_MAX_PORT="${TURN_MAX_PORT:-49660}"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ "${1:-}" == "uninstall" ]]; then
@@ -49,6 +51,7 @@ RELAY_PORT=8787
 FORCE_MEDIA_RELAY=0
 ENV
 fi
+sed -i "s/^TURN_HOST=.*/TURN_HOST=$PUBLIC_IP/" /etc/lumen/relay.env
 chmod 600 /etc/lumen/relay.env
 
 {
@@ -59,7 +62,9 @@ use-auth-secret
 static-auth-secret=$SECRET
 realm=lumen
 min-port=49160
-max-port=49660
+max-port=$TURN_MAX_PORT
+# One thread per CPU core (the default) exceeds the thread limit of many VPS containers.
+relay-threads=2
 no-cli
 no-tls
 no-dtls
@@ -115,9 +120,13 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable lumen-turn lumen-relay
+systemctl reset-failed lumen-turn lumen-relay 2>/dev/null || true
 systemctl restart lumen-turn lumen-relay
 sleep 3
-systemctl is-active lumen-turn lumen-relay || { journalctl -u lumen-turn -u lumen-relay -n 30 --no-pager; exit 1; }
+# is-active with two names succeeds if either runs, so check each.
+for service in lumen-turn lumen-relay; do
+  systemctl is-active --quiet "$service" || { journalctl -u "$service" -n 30 --no-pager; echo "$service failed to start."; exit 1; }
+done
 
 cat <<DONE
 
@@ -126,7 +135,7 @@ Lumen relay is running.
   In Lumen on BOTH computers: Settings > My own relay > http://$PUBLIC_IP:8787
 
 Open these ports in your VPS firewall:
-  TCP 8787, TCP+UDP 3478, UDP 49160-49660
+  TCP 8787, TCP+UDP 3478, UDP 49160-$TURN_MAX_PORT
 
 This uses plain HTTP, so use it for testing. For HTTPS, use deploy/bootstrap-vps.sh from the repository.
 DONE
