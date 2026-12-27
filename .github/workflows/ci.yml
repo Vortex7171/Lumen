@@ -19,7 +19,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -e ".[test]"
       - name: Lint core, capture and config code
-        run: ruff check run_host.py run_relay.py lumen/capture.py lumen/config.py lumen/trust.py tests/test_capture.py tests/test_run_host.py tests/test_trust.py
+        run: ruff check run_host.py run_relay.py lumen/capture.py lumen/config.py lumen/desktop.py lumen/trust.py tests/test_capture.py tests/test_config.py tests/test_run_host.py tests/test_trust.py
       - name: Check browser client JavaScript
         run: node --check lumen/static/app.js
       - name: Compile project and launchers
