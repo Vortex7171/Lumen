@@ -1,21 +1,27 @@
-# Lumen 0.5.0
+# Lumen 0.6.0
 
 ## Downloads
 
 | You want | File |
 |---|---|
-| Windows app | `Lumen-0.5.0-win-x64.zip`: extract, run `Lumen.exe` |
-| Linux app (Debian, Ubuntu, Mint) | `Lumen-0.5.0-linux-amd64.deb` |
-| Linux app (other) | `Lumen-0.5.0-linux-x64.tar.gz`: extract, run `./lumen-desktop` |
+| Windows app | `Lumen-Setup-0.6.0.exe`: run it. Updates itself from now on |
+| Windows app, no install | `Lumen-0.6.0-win-x64.zip` |
+| Linux app (Debian, Ubuntu, Mint) | `Lumen-0.6.0-linux-amd64.deb` |
+| Linux app (other) | `Lumen-0.6.0-linux-x64.tar.gz`: extract, run `./lumen-desktop` |
 | Linux VPS relay | `Lumen-relay-linux-x86_64.tar.gz`: extract, run `sudo ./install-relay.sh` |
 
 Sharing a Linux screen needs an X11 session (not Wayland). Clipboard transfer on Linux needs `xclip`.
 
-## New in 0.5.0
+## New in 0.6.0
 
-- The shared relay address is built in, so there is nothing to set up.
-- Computers hosting on your network show up by themselves. Pairing still needs the code.
-- A pairing code works once, then a new one is made. Paired devices stay paired.
-- Fixed the relay installer on container VPSs (TURN server failed to start). New `TURN_MAX_PORT` option.
+**Update every computer and your relay together.** Older versions cannot connect to this one, and devices need pairing once more.
 
-Sharing a computer through the built-in relay uses plain HTTP for setting up connections; only use it on networks you trust until it has HTTPS.
+- End-to-end verified sessions. The pairing code and device keys never leave your two computers, so the relay or anyone on the network cannot read, alter or join a session.
+- Windows installer, and automatic updates for it and the Linux .deb (from the next release on).
+- Drop files onto a session to send them. They arrive in Downloads/Lumen. Needs remote control turned on. Large files are slow for now.
+- Gamepad support when the computer being controlled runs Linux. Needs access to `/dev/uinput`; Lumen shows the command if it is missing.
+- The browser viewer now needs HTTPS. Use the app otherwise.
+
+Not included yet: Wayland screen sharing, gamepads on Windows hosts, HTTPS without a domain.
+
+Update the relay: extract the new relay download on the server and run `sudo ./install-relay.sh`. It keeps your address and ports.

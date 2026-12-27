@@ -19,6 +19,7 @@ for package in (
     "pyperclip",
     "Xlib",
     "cryptography",
+    "evdev",
 ):
     try:
         package_datas, package_bins, package_hidden = collect_all(package)

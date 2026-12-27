@@ -13,6 +13,10 @@ Lumen is designed around a clean desktop library: save your computers once, conn
 - Shared relay by default, your own relay, or LAN only.
 - System audio loopback fixed. New logo, fonts and colour theme.
 
+## Security
+
+Video, audio, input and files travel over WebRTC (DTLS/SRTP). Both ends also prove they know the pairing code, or the device key derived from it, over the exact session description, so a relay cannot put itself in the middle (`lumen/e2e.py`). The relay still sees Host IDs, computer names, IP addresses and connection times.
+
 ## Relay setup for this build
 
 The shared relay address is `OFFICIAL_RELAY_URL` in `lumen/config.py`.

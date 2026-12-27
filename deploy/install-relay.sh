@@ -7,7 +7,10 @@
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
+# An update keeps the address and port range chosen last time.
+TURN_MAX_PORT="${TURN_MAX_PORT:-$(sed -n 's/^max-port=//p' /etc/lumen/turnserver.conf 2>/dev/null || true)}"
 TURN_MAX_PORT="${TURN_MAX_PORT:-49660}"
+PUBLIC_IP="${PUBLIC_IP:-$(sed -n 's/^TURN_HOST=//p' /etc/lumen/relay.env 2>/dev/null || true)}"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ "${1:-}" == "uninstall" ]]; then
@@ -45,7 +48,6 @@ else
   cat > /etc/lumen/relay.env <<ENV
 TURN_HOST=$PUBLIC_IP
 TURN_SHARED_SECRET=$SECRET
-RELAY_CODE_PEPPER=$(openssl rand -hex 32)
 RELAY_PORT=8787
 # Set to 1 to send every stream through this server (useful for testing relaying).
 FORCE_MEDIA_RELAY=0
@@ -137,5 +139,5 @@ Lumen relay is running.
 Open these ports in your VPS firewall:
   TCP 8787, TCP+UDP 3478, UDP 49160-$TURN_MAX_PORT
 
-This uses plain HTTP, so use it for testing. For HTTPS, use deploy/bootstrap-vps.sh from the repository.
+Sessions are encrypted end to end between your computers. HTTPS is only needed for the browser viewer.
 DONE

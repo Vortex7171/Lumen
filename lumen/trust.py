@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
-import secrets
 import threading
 import time
 from pathlib import Path
@@ -21,42 +18,15 @@ def valid_device_id(value: str) -> bool:
 
 
 class DeviceTrustStore:
-    """Stores per-device token digests, never the bearer tokens themselves."""
+    """Stores each paired device's key, in a file only this user can read."""
 
     def __init__(self, directory: Path | None = None) -> None:
         self.directory = directory or user_config_dir()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "trusted-devices.json"
-        self.key_path = self.directory / "device-trust.key"
-        self._key = self._load_or_create_key()
         self._devices: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         self._load()
-
-    def _load_or_create_key(self) -> bytes:
-        try:
-            value = self.key_path.read_bytes()
-            if len(value) == 32:
-                return value
-        except OSError:
-            pass
-
-        value = secrets.token_bytes(32)
-        try:
-            descriptor = os.open(self.key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            existing = self.key_path.read_bytes()
-            if len(existing) != 32:
-                raise RuntimeError("The Lumen device-trust key is invalid; back it up before replacing it.")
-            return existing
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(value)
-            handle.flush()
-            os.fsync(handle.fileno())
-        return value
-
-    def _digest(self, token: str) -> str:
-        return hmac.new(self._key, token.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def _load(self) -> None:
         try:
@@ -76,7 +46,7 @@ class DeviceTrustStore:
             for key, value in devices.items()
             if valid_device_id(key)
             and isinstance(value, dict)
-            and isinstance(value.get("token_hash"), str)
+            and isinstance(value.get("key"), str)
         }
 
     def _save(self) -> None:
@@ -93,27 +63,21 @@ class DeviceTrustStore:
         except OSError:
             pass
 
-    def pair(self, device_id: str, name: str) -> str:
+    def add(self, device_id: str, name: str, key: bytes) -> None:
         if not valid_device_id(device_id):
             raise ValueError("Invalid device ID.")
-        token = secrets.token_urlsafe(32)
         with self._lock:
             self._devices[device_id] = {
                 "name": (name.strip()[:64] or "Lumen device"),
-                "token_hash": self._digest(token),
+                "key": key.hex(),
                 "paired_at": int(time.time()),
             }
             self._save()
-        return token
 
-    def is_trusted(self, device_id: str, token: str) -> bool:
-        if not valid_device_id(device_id) or not isinstance(token, str) or not 32 <= len(token) <= 256:
-            return False
+    def key_for(self, device_id: str) -> bytes | None:
         with self._lock:
             entry = self._devices.get(device_id)
-            if entry is None:
-                return False
-            return hmac.compare_digest(entry["token_hash"], self._digest(token))
+        return bytes.fromhex(entry["key"]) if entry else None
 
     def list_devices(self) -> list[dict[str, Any]]:
         with self._lock:

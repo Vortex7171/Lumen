@@ -5,6 +5,7 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
+import updater from "electron-updater";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDevelopment = !app.isPackaged;
@@ -93,11 +94,36 @@ function updateTray(state: HostState): void {
     { label: "Open Lumen", click: showWindow },
     { label: state.running ? "Stop hosting" : "Start hosting", click: () => void setHosting(!state.running) },
     { type: "separator" },
+    ...(updateReady ? [{ label: `Restart to update to ${updateReady}`, click: installUpdate }] : []),
     { label: "Quit Lumen", click: () => app.quit() }
   ]));
 }
 
 let lastState = "";
+let updateReady = "";
+
+// Only installed builds can replace themselves; the zip and tar.gz downloads cannot.
+function checkForUpdates(): void {
+  if (isDevelopment || process.platform === "darwin") return;
+  const { autoUpdater } = updater;
+  // The Linux package asks for a password, so there it only installs when the user chooses to.
+  autoUpdater.autoInstallOnAppQuit = process.platform === "win32";
+  autoUpdater.on("error", (error) => console.info("Update check failed:", error.message));
+  autoUpdater.on("update-downloaded", (info) => {
+    updateReady = info.version;
+    notify(`Lumen ${info.version} is ready. Choose "Restart to update" from the tray icon.`);
+    lastState = "";
+    void watchHost();
+  });
+  const check = () => void autoUpdater.checkForUpdates().catch(() => undefined);
+  check();
+  setInterval(check, 6 * 60 * 60 * 1000);
+}
+
+function installUpdate(): void {
+  quitting = true;
+  updater.autoUpdater.quitAndInstall();
+}
 
 // Keeps the tray current, announces viewers, and stops the computer sleeping mid-session.
 async function watchHost(): Promise<void> {
@@ -375,6 +401,7 @@ app.whenReady().then(async () => {
     if (readPrefs().startOnBoot) applyStartOnBoot(true);
     setInterval(() => void watchHost(), 3000);
     void watchHost();
+    checkForUpdates();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.error("Lumen startup failed:", error);

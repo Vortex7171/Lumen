@@ -5,6 +5,7 @@ import ipaddress
 import json
 import logging
 import os
+import secrets
 import socket
 import sys
 import time
@@ -18,12 +19,13 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, e2e
 from .config import HostConfig, new_access_code
 from .discovery import start_responder
+from .files import FileReceiver
+from .gamepad import VirtualGamepad
 from .remote_input import InputController, read_clipboard, write_clipboard
-from .security import code_digest, normalize_code, secure_equal
-from .trust import DeviceTrustStore
+from .trust import DeviceTrustStore, valid_device_id
 
 logger = logging.getLogger("lumen.host")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -84,34 +86,79 @@ class HostRuntime:
         self.started_at = time.time()
         self.relay_state = "connecting" if config.relay_url else "off"
         self.trust_store = trust_store or DeviceTrustStore()
-        self._use_code(config.access_code)
-        self.code_changed = False
-        self.reregistering = False
+        self.access_code = config.access_code
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.failures: list[float] = []
 
-    def authorize_device(
-        self, device_id: str, device_name: str, device_token: str = "", access_code: str = ""
-    ) -> tuple[bool, str | None]:
-        """Authorize a saved device, or pair a new one with the current host code."""
-        if self.trust_store.is_trusted(device_id, device_token):
-            return True, None
-        normalized = normalize_code(access_code)
-        supplied = code_digest(normalized, b"lumen-local-v1")
-        if normalized and secure_equal(self.local_code_digest, supplied):
-            token = self.trust_store.pair(device_id, device_name)
+    async def authenticate(self, device_id: str, device_name: str, auth: Any) -> dict[str, Any] | str:
+        """Check a viewer's join proof. Returns the session, or why it was refused."""
+        if not isinstance(auth, dict) or not valid_device_id(device_id) or not e2e.valid_nonce(auth.get("nonce")):
+            return "Update Lumen on both computers: this version uses a new, encrypted sign-in."
+        now = time.monotonic()
+        self.failures = [stamp for stamp in self.failures if now - stamp < 60]
+        if len(self.failures) >= 10:
+            return "Too many failed attempts. Try again in one minute."
+        client_nonce = auth["nonce"]
+        pairing = auth.get("mode") == "pair"
+        if pairing:
+            key = await asyncio.to_thread(e2e.pairing_key, self.access_code, client_nonce)
+        else:
+            key = self.trust_store.key_for(device_id)
+        if key is None or not e2e.verify(key, auth.get("proof"), "join", device_id, client_nonce):
+            self.failures.append(now)
+            if pairing:
+                return "The pairing code is incorrect. Check the code shown on the other computer."
+            return "This device is not paired. Enter the pairing code shown by the host to pair it."
+        return {
+            "key": key,
+            "client_nonce": client_nonce,
+            "host_nonce": secrets.token_hex(16),
+            "offer": "",
+            "pair": (device_id, device_name, self.access_code) if pairing else None,
+        }
+
+    def signed_sender(
+        self, peer_id: str, session: dict[str, Any], send: Callable[[dict[str, Any]], Awaitable[None]]
+    ) -> Callable[[dict[str, Any]], Awaitable[None]]:
+        """Sign the offer on its way out, so the viewer knows its fingerprint is really ours."""
+        self.sessions[peer_id] = session
+
+        async def signed(payload: dict[str, Any]) -> None:
+            if payload.get("type") == "offer":
+                session["offer"] = payload["sdp"]
+                payload = {
+                    **payload,
+                    "nonce": session["host_nonce"],
+                    "mac": e2e.sign(
+                        session["key"], "offer", session["client_nonce"], session["host_nonce"], payload["sdp"]
+                    ),
+                }
+            await send(payload)
+
+        return signed
+
+    def confirm_answer(self, peer_id: str, sdp: str, mac: object) -> None:
+        """Only an answer signed by the same viewer may set up the encrypted connection."""
+        session = self.sessions.get(peer_id)
+        if session is None or not session["offer"] or not e2e.verify(
+            session["key"], mac, "answer",
+            session["client_nonce"], session["host_nonce"], session["offer"], sdp,
+        ):
+            raise ValueError("The viewer's reply could not be verified")
+        if session["pair"]:
+            device_id, device_name, code = session["pair"]
+            if code != self.access_code:
+                raise ValueError("That pairing code has already been used")
+            key = e2e.device_key(session["key"], device_id, session["client_nonce"])
+            self.trust_store.add(device_id, device_name, key)
+            session["pair"] = None
             self._rotate_code()
-            return True, token
-        return False, None
-
-    def _use_code(self, code: str) -> None:
-        self.access_code = code
-        self.local_code_digest = code_digest(code, b"lumen-local-v1")
 
     def _rotate_code(self) -> None:
         """A pairing code works once. A code fixed by LUMEN_ACCESS_CODE stays as it is."""
         if os.getenv("LUMEN_ACCESS_CODE", "").strip():
             return
-        self._use_code(new_access_code())
-        self.code_changed = True
+        self.access_code = new_access_code()
         path = self.trust_store.directory / "pairing-code"
         try:
             path.write_text(self.access_code + "\n", encoding="utf-8")
@@ -245,6 +292,20 @@ class HostRuntime:
         channel = pc.createDataChannel("input", ordered=True)
         controller = InputController()
         self.controllers[peer_id] = controller
+        gamepad = VirtualGamepad()
+        if self.config.allow_input:
+            files = pc.createDataChannel("files", ordered=True)
+            receiver = FileReceiver()
+
+            @files.on("message")
+            def on_file(message: str | bytes) -> None:
+                reply = receiver.message(message)
+                if reply and files.readyState == "open":
+                    files.send(json.dumps(reply))
+
+            files.on("close", receiver.close)
+
+        channel.on("close", gamepad.close)
         try:
             monitors = list_monitors()
         except Exception:
@@ -320,6 +381,10 @@ class HostRuntime:
                     await asyncio.to_thread(write_clipboard, str(payload.get("value", "")))
                 elif event == "clipboard_get":
                     send({"type": "clipboard", "value": await asyncio.to_thread(read_clipboard)})
+                elif event == "pad":
+                    problem = gamepad.update(list(payload["buttons"])[:17], list(payload["axes"])[:4])
+                    if problem:
+                        send({"type": "notice", "message": problem})
                 elif event == "release":
                     controller.release_all()
                 else:
@@ -343,6 +408,7 @@ class HostRuntime:
         async with self.lock:
             pc = self.peers.pop(peer_id, None)
             controller = self.controllers.pop(peer_id, None)
+            self.sessions.pop(peer_id, None)
             task = self.cursor_tasks.pop(peer_id, None)
         if task:
             task.cancel()
@@ -354,14 +420,6 @@ class HostRuntime:
                     sender.track.stop()
             with suppress(Exception):
                 await pc.close()
-        # The relay checks pairing codes too, and only learns one at registration. Register
-        # again once nobody is connected; this works with any relay version.
-        if self.code_changed and not self.peers and self.remote_ws is not None:
-            self.code_changed = False
-            self.reregistering = True
-            with suppress(Exception):
-                await self.remote_ws.close()
-
     async def remote_loop(self) -> None:
         if not self.config.relay_url:
             return
@@ -377,20 +435,21 @@ class HostRuntime:
                 logger.info("Connecting to rendezvous service %s", url)
                 async with connect(url, ping_interval=20, ping_timeout=20, max_size=256 * 1024) as ws:
                     self.remote_ws = ws
-                    self.code_changed = False
                     await ws.send(
                         json.dumps(
                             {
                                 "op": "register",
                                 "host_id": self.config.host_id,
                                 "name": self.config.name,
-                                "access_code": self.access_code,
+                                "protocol": e2e.PROTOCOL,
                             }
                         )
                     )
                     first = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                     if first.get("type") != "registered":
                         raise RuntimeError(first.get("message", "Relay rejected registration"))
+                    if first.get("protocol") != e2e.PROTOCOL:
+                        raise RuntimeError("The relay is out of date. Update it to the latest release.")
                     logger.info("Registered with relay as %s", self.config.host_id)
                     delay = 2.0
                     self.relay_state = "online"
@@ -401,37 +460,28 @@ class HostRuntime:
                         kind = message.get("type")
                         peer_id = str(message.get("peer_id", ""))
                         if kind == "peer_joined":
-                            authorized, issued_token = self.authorize_device(
+                            session = await self.authenticate(
                                 str(message.get("device_id", "")),
                                 str(message.get("device_name", "Lumen device")),
-                                str(message.get("device_token", "")),
-                                str(message.get("access_code", "")),
+                                message.get("auth"),
                             )
-                            if not authorized:
-                                await self.send_remote({
-                                    "type": "error",
-                                    "peer_id": peer_id,
-                                    "message": "This device is not paired. Enter the pairing code shown by the host to pair it.",
-                                })
+                            if isinstance(session, str):
+                                await self.send_remote({"type": "error", "peer_id": peer_id, "message": session})
                                 await self.send_remote({"type": "peer_closed", "peer_id": peer_id})
                                 continue
-                            if issued_token:
-                                await self.send_remote({
-                                    "type": "device_trusted",
-                                    "peer_id": peer_id,
-                                    "device_id": str(message.get("device_id", "")),
-                                    "token": issued_token,
-                                })
                             await self.start_peer(
                                 peer_id,
-                                self.send_remote,
+                                self.signed_sender(peer_id, session, self.send_remote),
                                 message.get("ice_servers", []),
                             )
                         elif kind == "answer":
                             try:
+                                self.confirm_answer(peer_id, str(message.get("sdp", "")), message.get("mac"))
                                 await self.accept_answer(peer_id, message.get("sdp", ""), message.get("sdp_type", "answer"))
                             except Exception as exc:
                                 logger.warning("Rejected remote answer: %s", exc)
+                                await self.send_remote({"type": "error", "peer_id": peer_id, "message": str(exc)[:200]})
+                                await self.drop_peer(peer_id)
                         elif kind == "peer_left":
                             await self.drop_peer(peer_id)
             except asyncio.CancelledError:
@@ -445,10 +495,6 @@ class HostRuntime:
                     peer_ids = list(self.peers)
                 for peer_id in peer_ids:
                     await self.drop_peer(peer_id)
-            if self.reregistering:
-                self.reregistering = False
-                await asyncio.sleep(0.2)
-                continue
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 1.8)
 
@@ -527,31 +573,17 @@ def create_host_app(
             message = json.loads(raw)
             device_id = str(message.get("device_id", ""))
             device_name = str(message.get("device_name", "Lumen device"))
-            authorized, issued_token = runtime.authorize_device(
-                device_id,
-                device_name,
-                str(message.get("device_token", "")),
-                str(message.get("access_code", "")),
-            )
-            if not authorized:
-                await websocket.send_json({
-                    "type": "error",
-                    "message": "This device is not paired. Enter the pairing code shown by the host to pair it.",
-                })
+            session = await runtime.authenticate(device_id, device_name, message.get("auth"))
+            if isinstance(session, str):
+                await websocket.send_json({"type": "error", "message": session})
                 await websocket.close(code=1008)
                 return
-            if issued_token:
-                await websocket.send_json({
-                    "type": "device_trusted",
-                    "device_id": device_id,
-                    "token": issued_token,
-                })
             await websocket.send_json({"type": "joined", "host_name": config.name, "ice_servers": []})
 
             async def send(payload: dict[str, Any]) -> None:
                 await websocket.send_json(payload)
 
-            await runtime.start_peer(peer_id, send, [])
+            await runtime.start_peer(peer_id, runtime.signed_sender(peer_id, session, send), [])
             while True:
                 raw = await websocket.receive_text()
                 if len(raw) > 256 * 1024:
@@ -559,6 +591,7 @@ def create_host_app(
                     return
                 packet = json.loads(raw)
                 if packet.get("type") == "answer":
+                    runtime.confirm_answer(peer_id, str(packet.get("sdp", "")), packet.get("mac"))
                     await runtime.accept_answer(peer_id, str(packet.get("sdp", "")), str(packet.get("sdp_type", "answer")))
                 elif packet.get("type") == "close":
                     break

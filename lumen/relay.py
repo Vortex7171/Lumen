@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import os
-import secrets
 import time
 from contextlib import suppress
 from dataclasses import dataclass
@@ -16,16 +15,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import RelayConfig
+from .e2e import PROTOCOL
 from .host import add_asset_route
 from .ice import ice_server_payload
-from .security import (
-    code_digest,
-    new_peer_id,
-    normalize_code,
-    secure_equal,
-    valid_access_code,
-    valid_host_id,
-)
+from .security import new_peer_id, valid_host_id
 from .trust import valid_device_id
 
 logger = logging.getLogger("lumen.relay")
@@ -37,7 +30,6 @@ class HostEntry:
     websocket: WebSocket
     host_id: str
     name: str
-    access_digest: bytes
     connected_at: float
     active_peer: str | None = None
     send_lock: asyncio.Lock | None = None
@@ -70,7 +62,6 @@ class RelayRuntime:
         self.hosts: dict[str, HostEntry] = {}
         self.clients: dict[str, ClientEntry] = {}
         self.lock = asyncio.Lock()
-        self.pepper = os.getenv("RELAY_CODE_PEPPER", "").encode("utf-8") or secrets.token_bytes(32)
         self.failed_joins: dict[str, list[float]] = {}
 
     def _allowed_join_attempt(self, address: str) -> bool:
@@ -85,7 +76,7 @@ class RelayRuntime:
             }
         attempts = [stamp for stamp in self.failed_joins.get(address, []) if now - stamp < 60]
         self.failed_joins[address] = attempts
-        return len(attempts) < 12
+        return len(attempts) < 30
 
     def _record_failed_join(self, address: str) -> None:
         self.failed_joins.setdefault(address, []).append(time.monotonic())
@@ -131,9 +122,8 @@ class RelayRuntime:
                 return
             host_id = str(message.get("host_id", ""))
             name = str(message.get("name", "Desktop")).strip()[:64] or "Desktop"
-            access_code = normalize_code(str(message.get("access_code", "")))
-            if not valid_host_id(host_id) or not valid_access_code(access_code):
-                await websocket.send_json({"type": "error", "message": "Invalid host ID or access code format."})
+            if not valid_host_id(host_id) or message.get("protocol") != PROTOCOL:
+                await websocket.send_json({"type": "error", "message": "Invalid host ID, or Lumen is out of date. Update it."})
                 await websocket.close(code=1008)
                 return
             async with self.lock:
@@ -149,12 +139,11 @@ class RelayRuntime:
                     websocket=websocket,
                     host_id=host_id,
                     name=name,
-                    access_digest=code_digest(access_code, self.pepper),
                     connected_at=time.time(),
                     send_lock=asyncio.Lock(),
                 )
                 self.hosts[host_id] = entry
-            await websocket.send_json({"type": "registered", "host_id": host_id})
+            await websocket.send_json({"type": "registered", "host_id": host_id, "protocol": PROTOCOL})
             logger.info("Host registered: %s (%s)", name, host_id)
             while True:
                 raw = await websocket.receive_text()
@@ -166,7 +155,7 @@ class RelayRuntime:
                 peer_id = str(packet.get("peer_id", ""))
                 async with self.lock:
                     client = self.clients.get(peer_id) if entry.active_peer == peer_id else None
-                if kind in {"offer", "error", "device_trusted"} and client:
+                if kind in {"offer", "error"} and client:
                     # Only bounded session-description messages are forwarded; the relay never sees media.
                     await client.send(packet)
                 elif kind == "peer_closed" and client:
@@ -198,39 +187,30 @@ class RelayRuntime:
                 await websocket.close(code=1008)
                 return
             host_id = str(packet.get("host_id", ""))
-            access_code = normalize_code(str(packet.get("access_code", "")))
-            device_token = str(packet.get("device_token", ""))
             device_id = str(packet.get("device_id", ""))
             device_name = str(packet.get("device_name", "Lumen device")).strip()[:64] or "Lumen device"
-            has_token = 32 <= len(device_token) <= 256
+            auth = packet.get("auth")
             if not self._allowed_join_attempt(address):
                 await websocket.send_json({"type": "error", "message": "Too many attempts. Try again in one minute."})
                 await websocket.close(code=1008)
                 return
-            if (
-                not valid_host_id(host_id)
-                or not valid_device_id(device_id)
-                or not (has_token or valid_access_code(access_code))
-            ):
-                self._record_failed_join(address)
-                await websocket.send_json({"type": "error", "message": "Invalid host, device or pairing credentials."})
+            # Every attempt counts: only the host can tell whether the proof inside is right.
+            self._record_failed_join(address)
+            if not isinstance(auth, dict) or len(json.dumps(auth)) > 512:
+                await websocket.send_json({"type": "error", "message": "Lumen is out of date. Update it on this computer."})
+                await websocket.close(code=1008)
+                return
+            if not valid_host_id(host_id) or not valid_device_id(device_id):
+                await websocket.send_json({"type": "error", "message": "Invalid host or device."})
                 await websocket.close(code=1008)
                 return
             peer_id = new_peer_id()
             async with self.lock:
                 host = self.hosts.get(host_id)
                 if host is None:
-                    self._record_failed_join(address)
                     await websocket.send_json({"type": "error", "message": "Host is offline or could not be found."})
                     await websocket.close(code=1008)
                     return
-                if not has_token:
-                    supplied = code_digest(access_code, self.pepper)
-                    if not secure_equal(host.access_digest, supplied):
-                        self._record_failed_join(address)
-                        await websocket.send_json({"type": "error", "message": "Host not found or pairing code is incorrect."})
-                        await websocket.close(code=1008)
-                        return
                 if host.active_peer:
                     await websocket.send_json({"type": "error", "message": "That computer is already in a session."})
                     await websocket.close(code=1013)
@@ -262,8 +242,7 @@ class RelayRuntime:
                 "force_media_relay": force_media_relay,
                 "device_id": device_id,
                 "device_name": device_name,
-                "device_token": device_token if has_token else "",
-                "access_code": access_code if not has_token else "",
+                "auth": auth,
             })
             logger.info("Client joined host %s", host_id)
             while True:
@@ -282,6 +261,7 @@ class RelayRuntime:
                         "peer_id": peer_id,
                         "sdp": str(message.get("sdp", ""))[: self.config.max_message_bytes],
                         "sdp_type": "answer",
+                        "mac": str(message.get("mac", ""))[:64],
                     })
                 elif kind == "close":
                     break

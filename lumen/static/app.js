@@ -10,8 +10,13 @@
   const relay = query.get("relay") || "";
   let localInfo = null;
   let socket = null;
+  let session = null;
+  let attempts = 0;
   let pc = null;
   let channel = null;
+  let files = null;
+  let sending = false;
+  let lastPad = "";
   let statsTimer = null;
   let retries = 0;
   let allowInput = false;
@@ -36,9 +41,22 @@
   }
   const deviceName = (navigator.userAgentData?.platform || navigator.platform || "Lumen viewer").slice(0, 64);
 
+  const hex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const bytes = (text) => new TextEncoder().encode(text);
+  const hmacKey = (raw) => crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  // Must match lumen/e2e.py: the secret never leaves this computer, only proofs made with it.
+  const sign = async (key, ...parts) =>
+    hex(await crypto.subtle.sign("HMAC", key, bytes(parts.map((part) => bytes(part).length + ":" + part).join(""))));
+  const unhex = (text) => Uint8Array.from(text.match(/../g), (pair) => parseInt(pair, 16));
+  async function pairingKey(code, nonce) {
+    const base = await crypto.subtle.importKey("raw", bytes(code.trim().toUpperCase().replaceAll(" ", "")), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: bytes("lumen-pair-v1|" + nonce), iterations: 200000 }, base, 256);
+    return hmacKey(bits);
+  }
+
   const hostId = () => $("host-id").value.trim().toLowerCase();
   const direct = () => Boolean(lan || localInfo);
-  const tokenKey = () => "lumen-device-token:" + (hostId() || lan.toLowerCase());
+  const tokenKey = () => "lumen-device-key:" + (hostId() || lan.toLowerCase());
   const socketBase = (url) => url.replace(/\/+$/, "").replace(/^http/, "ws");
 
   function endpoint() {
@@ -61,10 +79,13 @@
   }
 
   function teardown() {
+    attempts += 1;
     clearInterval(statsTimer);
     if (socket) { socket.onclose = socket.onerror = socket.onmessage = null; socket.close(); }
     pc?.close();
-    socket = pc = channel = null;
+    socket = pc = channel = files = null;
+    sending = false;
+    lastPad = "";
     remoteCursor = null;
     adapted = null;
     badSeconds = goodSeconds = 0;
@@ -100,13 +121,21 @@
     setTimeout(() => { if (wanted) connect(); }, 1500 * retries);
   }
 
-  function connect() {
+  async function connect() {
     teardown();
     wanted = true;
     $("connect-view").hidden = true;
     stream.hidden = false;
     setStatus(retries ? `Reconnecting (${retries} of 3)` : "Connecting");
-    const token = store.get(tokenKey());
+    if (!crypto.subtle) return fail("Browsers only allow encrypted sessions over HTTPS. Use the Lumen app instead.");
+    const attempt = ++attempts;
+    const saved = store.get(tokenKey());
+    const storeAs = tokenKey();
+    const clientNonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+    const key = saved ? await hmacKey(unhex(saved)) : await pairingKey(pendingCode, clientNonce);
+    const proof = await sign(key, "join", deviceId, clientNonce);
+    if (attempt !== attempts || !wanted) return;
+    session = { key, clientNonce, storeAs, newKey: saved ? "" : await sign(key, "device", deviceId, clientNonce) };
     let forceRelay = false;
     let iceServers = [];
     try {
@@ -117,8 +146,7 @@
     const credentials = {
       device_id: deviceId,
       device_name: deviceName,
-      device_token: token,
-      access_code: token ? "" : pendingCode.trim().toUpperCase(),
+      auth: { mode: saved ? "device" : "pair", nonce: clientNonce, proof },
     };
     socket.onopen = () => socket.send(JSON.stringify(direct() ? credentials : { op: "join", host_id: hostId(), ...credentials }));
     socket.onerror = () => { if (!pc) fail("Could not reach the computer or relay. Check the address and your internet."); };
@@ -127,7 +155,6 @@
       try {
         const message = JSON.parse(event.data);
         if (message.type === "error") return fail(message.message);
-        if (message.type === "device_trusted") store.set(tokenKey(), message.token);
         if (message.type === "joined") {
           iceServers = message.ice_servers || [];
           forceRelay = Boolean(message.force_media_relay) && !direct();
@@ -143,6 +170,10 @@
   }
 
   async function answer(offer, iceServers, forceRelay) {
+    const { key, clientNonce } = session;
+    if (!offer.nonce || offer.mac !== await sign(key, "offer", clientNonce, offer.nonce, offer.sdp)) {
+      throw new Error("the other computer could not be verified. The connection may be tampered with.");
+    }
     pc?.close();
     const connection = new RTCPeerConnection({ iceServers, iceTransportPolicy: forceRelay ? "relay" : "all" });
     pc = connection;
@@ -156,6 +187,12 @@
       video.play().catch(() => {});
     };
     connection.ondatachannel = ({ channel: incoming }) => {
+      if (incoming.label === "files") {
+        files = incoming;
+        files.onmessage = onFileMessage;
+        updateControlUi();
+        return;
+      }
       channel = incoming;
       channel.onmessage = onHostMessage;
       const hello = () => { send({ event: "hello" }); applySettings(); };
@@ -165,6 +202,8 @@
       if (connection !== pc) return;
       if (connection.connectionState === "connected") {
         retries = 0;
+        // Paired only once the verified connection is up.
+        if (session.newKey) store.set(session.storeAs, session.newKey);
         setStatus("");
         applySound();
         video.focus();
@@ -179,7 +218,9 @@
       connection.addEventListener("icegatheringstatechange", () => connection.iceGatheringState === "complete" && resolve());
       setTimeout(resolve, 2500);
     });
-    if (connection === pc) socket.send(JSON.stringify({ type: "answer", sdp: connection.localDescription.sdp }));
+    const sdp = connection.localDescription.sdp;
+    const mac = await sign(key, "answer", clientNonce, offer.nonce, offer.sdp, sdp);
+    if (connection === pc) socket.send(JSON.stringify({ type: "answer", sdp, mac }));
     startStats();
   }
 
@@ -208,6 +249,7 @@
       drawCursor();
       return;
     }
+    if (message.type === "notice") return toast(message.message);
     if (message.type !== "state") return;
     encoder = message.encoder;
     allowInput = message.allow_input;
@@ -351,6 +393,68 @@
     $("cursor").style.left = box.left + (box.width - width * scale) / 2 + remoteCursor.x * width * scale + "px";
     $("cursor").style.top = box.top + (box.height - height * scale) / 2 + remoteCursor.y * height * scale + "px";
   }
+
+  function onFileMessage({ data }) {
+    const message = JSON.parse(data);
+    if (message.type === "file_done") toast(`${message.name} saved to ${message.folder}`);
+    if (message.type === "file_error") toast(message.message);
+  }
+
+  // One file at a time, pausing whenever the channel has enough queued.
+  async function sendFiles(list) {
+    const target = files;
+    if (!list.length) return;
+    if (target?.readyState !== "open") return toast("Turn on remote control on the other computer to send files.");
+    if (sending) return toast("Wait for the current file to finish.");
+    sending = true;
+    try {
+      for (const file of list) {
+        target.send(JSON.stringify({ event: "start", name: file.name, size: file.size }));
+        let shown = 0;
+        for (let offset = 0; offset < file.size; offset += 16384) {
+          const chunk = await file.slice(offset, offset + 16384).arrayBuffer();
+          while (target.readyState === "open" && target.bufferedAmount > 512 * 1024) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          if (target !== files || target.readyState !== "open") return;
+          target.send(chunk);
+          if (Date.now() - shown > 1000) {
+            shown = Date.now();
+            toast(`Sending ${file.name}: ${Math.round(offset / file.size * 100)}%`);
+          }
+        }
+      }
+    } catch {
+      toast("That file could not be read. Folders cannot be sent.");
+    } finally {
+      sending = false;
+    }
+  }
+  stream.addEventListener("dragover", (event) => event.preventDefault());
+  stream.addEventListener("drop", (event) => {
+    event.preventDefault();
+    sendFiles([...event.dataTransfer.files]);
+  });
+  $("send-file").onclick = () => $("file-input").click();
+  $("file-input").onchange = () => {
+    sendFiles([...$("file-input").files]);
+    $("file-input").value = "";
+  };
+
+  // Browsers have no gamepad events, so poll and send only what changed.
+  setInterval(() => {
+    const pad = [...(navigator.getGamepads?.() || [])].find((item) => item?.mapping === "standard");
+    if (!pad || !controlling() || !document.hasFocus()) return;
+    const state = {
+      buttons: pad.buttons.slice(0, 17).map((button) => Math.round(button.value * 100) / 100),
+      // Small dead zone so a resting stick stays quiet.
+      axes: pad.axes.slice(0, 4).map((value) => (Math.abs(value) < 0.08 ? 0 : Math.round(value * 1000) / 1000)),
+    };
+    const text = JSON.stringify(state);
+    if (text === lastPad) return;
+    lastPad = text;
+    send({ event: "pad", ...state });
+  }, 8);
 
   function screenshot() {
     if (!video.videoWidth) return toast("There is no picture yet.");
