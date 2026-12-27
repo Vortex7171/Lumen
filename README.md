@@ -86,6 +86,10 @@ No Lumen account or public account service is required. The saved-computer list 
 
 **Internet:** Use your own Lumen relay deployment with coturn. The rendezvous service handles device pairing and WebRTC negotiation. When `TURN_HOST` and `TURN_SHARED_SECRET` are configured, Lumen gathers direct ICE candidates first and uses TURN as a fallback by default. Set `FORCE_MEDIA_RELAY=1` to force internet media through the TURN server on your relay host. Video and audio remain end-to-end encrypted with WebRTC DTLS-SRTP. The standalone `Lumen-Relay` executable is the rendezvous/signalling process; it needs a TURN service such as coturn alongside it to forward media.
 
+For a managed public TURN fallback, Lumen's rendezvous server also accepts provider-issued credentials through `TURN_URLS`, `TURN_USERNAME` and `TURN_CREDENTIAL`. Metered Open Relay advertises a free monthly allowance, but you must obtain your own credentials and respect its quota/terms. Example URL sets should be copied from the provider dashboard; do not commit credentials or bake a shared account key into the desktop app. These are provider TURN credentials only: Lumen continues to use its own rendezvous/signalling service. See [Metered Open Relay](https://www.metered.ca/tools/openrelay/).
+
+IPv6 is supported by the WebRTC ICE path and the host now detects and displays usable IPv6 LAN addresses. To bind the local web host on IPv6, start it with `LUMEN_BIND=::` (or `lumen host --bind ::`) and allow the selected port through the host firewall. Use `[IPv6-address]:47821` URL notation. Binding to `::` behavior for IPv4-mapped connections depends on the operating system; use a separate IPv4 bind/listener if your OS keeps IPv6-only sockets. IPv6 availability still depends on the ISP, router and firewall.
+
 There is no public Lumen relay service deployed by this repository. A public service needs an operator, public DNS, TLS, TURN bandwidth, monitoring and abuse controls.
 
 ## Self-host the signalling relay
@@ -136,7 +140,7 @@ pyinstaller --clean --noconfirm relay.spec
 - No public Lumen relay is operated by this repository.
 - System speaker loopback is supported through SoundCard; availability depends on the operating system's audio backend and permissions. Microphone streaming is not included.
 - Hardware H.264 encoding requires an FFmpeg build that includes the relevant encoder (for example `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_vaapi` or `h264_videotoolbox`). The Media Check reports which encoders the current FFmpeg build contains; actual driver/device initialization is tested when a stream starts. Automatic mode falls back to software when an encoder is unavailable.
-- Automatic LAN discovery and UPnP are not implemented.
+- Automatic LAN discovery and UPnP are not implemented.\n- ICE direct connectivity uses host/server-reflexive candidates and attempts UDP hole punching; symmetric NAT and restrictive firewalls still require a working TURN provider. A STUN server alone cannot relay media.
 - There is no adaptive bitrate or multi-viewer support yet.
 - The desktop app embeds the current WebRTC viewer in Qt WebEngine; the transport and viewer are not yet a fully native GPU-rendered client.
 - macOS packages are unsigned previews and require Screen Recording permission for hosting.
