@@ -1,4 +1,11 @@
-# Lumen 0.4.0
+# Lumen 0.3.1
+
+## Fixed
+
+- Generate a multi-resolution Windows icon from the 512×512 app artwork, correcting the Windows package failure.
+- Validate device and relay URLs more strictly and report corrupted device-library data clearly.
+- Keep system-audio capture disabled by default consistently across first launch and API validation.
+- Pin Electron build-tool versions so later dependency updates cannot silently change this release build.
 
 ## Added
 
