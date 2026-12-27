@@ -886,7 +886,7 @@ class MainWindow(QMainWindow):
         def run_server() -> None:
             try:
                 server.run()
-            except Exception as exc:  # capture startup failures raised in the worker thread
+            except (OSError, RuntimeError, ValueError) as exc:  # capture expected server startup failures
                 errors.append(exc)
 
         thread = threading.Thread(target=run_server, name="LumenHost", daemon=True)
