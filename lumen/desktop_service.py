@@ -29,6 +29,7 @@ from .config import (
     official_relay_url,
     user_config_dir,
 )
+from .discovery import discover
 from .host import _address_url, _lan_addresses, create_host_app
 
 
@@ -380,7 +381,7 @@ class HostController:
             return {
                 "running": True,
                 "host_id": config.host_id,
-                "pairing_code": config.access_code,
+                "pairing_code": self.runtime.access_code if self.runtime else config.access_code,
                 "urls": urls,
                 "relay_url": config.relay_url or "",
                 "trusted_devices": trusted,
@@ -465,6 +466,11 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
         with ThreadPoolExecutor(max_workers=8) as pool:
             states = pool.map(lambda item: device_presence(item, relay), saved)
             return {item.device_id: state for item, state in zip(saved, states, strict=True)}
+
+    @app.get("/api/desktop/discover")
+    def discover_hosts() -> list[dict[str, str]]:
+        own = host.config.host_id if host.config else ""
+        return [item for item in discover() if item["host_id"] != own]
 
     @app.post("/api/desktop/relay/test")
     def test_relay(payload: RelayTestPayload) -> dict[str, Any]:

@@ -15,7 +15,7 @@ Lumen is designed around a clean desktop library: save your computers once, conn
 
 ## Relay setup for this build
 
-Set `OFFICIAL_RELAY_URL` in `lumen/config.py` to your VPS address before building a release.
+The shared relay address is `OFFICIAL_RELAY_URL` in `lumen/config.py`.
 To run a relay, use `deploy/bootstrap-vps.sh` (no domain required).
 
 ## Architecture

@@ -9,9 +9,9 @@ from pathlib import Path
 APP_NAME = "Lumen"
 DEFAULT_HOST_PORT = 47821
 DEFAULT_RELAY_PATH = "/v1/signal"
-# The free shared relay every install uses by default. Put your VPS address here before
-# building a release, e.g. "https://relay.example.com".
-OFFICIAL_RELAY_URL = ""
+# The free shared relay every install uses by default. Change this before building a
+# release if the relay moves. An https:// address is strongly preferred once it has a domain.
+OFFICIAL_RELAY_URL = "http://150.241.230.233:8787"
 
 
 def official_relay_url() -> str:

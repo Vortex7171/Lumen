@@ -4,6 +4,7 @@ import lumenMark from "../../../lumen/static/lumen-mark.svg";
 
 type Page = "computers" | "host" | "settings";
 type Device = { device_id: string; name: string; address: string; host_id: string };
+type Nearby = { host_id: string; name: string; address: string };
 type Settings = {
   host_port: number;
   relay_mode: "official" | "custom" | "off";
@@ -149,6 +150,23 @@ function Computers(props: {
 }) {
   const [editing, setEditing] = useState<Device | "new" | null>(null);
   const [removing, setRemoving] = useState("");
+  const [nearby, setNearby] = useState<Nearby[]>([]);
+  const [adding, setAdding] = useState<Nearby | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      api<Nearby[]>("GET", "discover").then((found) => active && setNearby(found)).catch(() => undefined);
+    };
+    poll();
+    const id = window.setInterval(poll, 6000);
+    return () => { active = false; window.clearInterval(id); };
+  }, []);
+
+  const unsaved = nearby.filter((found) => !props.devices.some((device) => device.host_id === found.host_id));
+  // Without a relay, a saved computer is reached at whatever address it has on the network right now.
+  const nearbyAddress = (device: Device) =>
+    device.address || (props.settings.effective_relay_url ? "" : nearby.find((found) => found.host_id === device.host_id)?.address ?? "");
 
   const connect = (device: Partial<Device> & { name: string; code?: string }) =>
     props.run(() => window.lumen.openSession({ ...device, relay: props.settings.effective_relay_url }));
@@ -196,7 +214,7 @@ function Computers(props: {
                   <>
                     <button className="btn btn-icon" aria-label={"Edit " + device.name} title="Edit" onClick={() => setEditing(device)}><Pencil size={15} /></button>
                     <button className="btn btn-icon" aria-label={"Remove " + device.name} title="Remove" onClick={() => setRemoving(device.device_id)}><Trash2 size={15} /></button>
-                    <button className="btn btn-primary" onClick={() => void connect(device)}>Connect</button>
+                    <button className="btn btn-primary" onClick={() => void connect({ ...device, address: nearbyAddress(device) })}>Connect</button>
                   </>
                 )}
               </li>
@@ -204,17 +222,39 @@ function Computers(props: {
           })}
         </ul>
       )}
+      {unsaved.length > 0 && (
+        <>
+          <h2>On your network</h2>
+          <ul className="list">
+            {unsaved.map((found) => (
+              <li key={found.host_id} className="list-row">
+                <div className="screen-glyph"><Monitor size={20} /></div>
+                <div className="grow">
+                  <strong>{found.name}</strong>
+                  <span><i className="dot online" />{found.address}</span>
+                </div>
+                <button className="btn btn-primary" onClick={() => { setAdding(found); setEditing("new"); }}>Pair</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {editing && (
         <ComputerDialog
           device={editing === "new" ? null : editing}
+          nearby={editing === "new" ? adding : null}
           busy={props.busy}
-          onClose={() => setEditing(null)}
+          onClose={() => { setEditing(null); setAdding(null); }}
           onSave={async ({ code, ...values }, andConnect) => {
-            const saved = await props.run(() => api<Device>("POST", "devices", values), "Computer saved.");
+            const found = editing === "new" ? adding : null;
+            // With a relay, save only the Host ID so it also works away from home.
+            const toSave = found && !props.settings.effective_relay_url ? { ...values, address: found.address } : values;
+            const saved = await props.run(() => api<Device>("POST", "devices", toSave), "Computer saved.");
             if (!saved) return;
             setEditing(null);
+            setAdding(null);
             props.reload();
-            if (andConnect) void connect({ ...saved, code });
+            if (andConnect) void connect({ ...saved, code, address: found?.address ?? saved.address });
           }}
         />
       )}
@@ -224,12 +264,13 @@ function Computers(props: {
 
 function ComputerDialog(props: {
   device: Device | null;
+  nearby: Nearby | null;
   busy: boolean;
   onClose: () => void;
   onSave: (values: { device_id: string; name: string; address: string; host_id: string; code: string }, andConnect: boolean) => void;
 }) {
-  const [name, setName] = useState(props.device?.name ?? "");
-  const [hostId, setHostId] = useState(props.device?.host_id ?? "");
+  const [name, setName] = useState(props.device?.name ?? props.nearby?.name ?? "");
+  const [hostId, setHostId] = useState(props.device?.host_id ?? props.nearby?.host_id ?? "");
   const [address, setAddress] = useState(props.device?.address ?? "");
   const [code, setCode] = useState("");
   const close = props.onClose;
@@ -261,7 +302,7 @@ function ComputerDialog(props: {
         <Field label="Name"><input type="text" autoFocus required maxLength={64} value={name} onChange={(e) => setName(e.target.value)} placeholder="Gaming PC" /></Field>
         <Field label="Host ID" hint="Shown under “This computer” on the other machine."><input type="text" className="mono" maxLength={20} value={hostId} onChange={(e) => setHostId(e.target.value)} placeholder="a1b2c3d4e5f6" /></Field>
         {!props.device && (
-          <Field label="Pairing code" hint="Needed the first time only."><input type="text" className="mono" maxLength={14} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="ABCD-EFGH-JKLM" /></Field>
+          <Field label="Pairing code" hint="Needed the first time only. It changes once used."><input type="text" className="mono" maxLength={14} autoFocus={Boolean(props.nearby)} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="ABCD-EFGH-JKLM" /></Field>
         )}
         <details open={Boolean(address)}>
           <summary>Advanced: LAN or relay address</summary>
@@ -326,7 +367,7 @@ function ThisComputer(props: {
               <span>Pairing code</span>
               <output>{host.pairing_code}</output>
               <button className="btn" onClick={() => void copy(host.pairing_code, "Pairing code")}><Copy size={14} />Copy</button>
-              <button className="btn" disabled={props.busy} title="Paired devices stay paired" onClick={() => void update(() => api<HostStatus>("POST", "host/new-code"), "New pairing code created.")}>New code</button>
+              <button className="btn" disabled={props.busy} title="A new code is also made after each pairing. Paired devices stay paired." onClick={() => void update(() => api<HostStatus>("POST", "host/new-code"), "New pairing code created.")}>New code</button>
             </div>
           </div>
           <div className="actions invite"><button className="btn btn-primary" onClick={() => void copy(`Lumen Host ID: ${host.host_id}\nPairing code: ${host.pairing_code}`, "Connection details")}><Copy size={14} />Copy both</button></div>

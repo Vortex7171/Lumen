@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .config import HostConfig
+from .config import HostConfig, new_access_code
+from .discovery import start_responder
 from .remote_input import InputController, read_clipboard, write_clipboard
 from .security import code_digest, normalize_code, secure_equal
 from .trust import DeviceTrustStore
@@ -82,8 +83,10 @@ class HostRuntime:
         self.remote_send_lock = asyncio.Lock()
         self.started_at = time.time()
         self.relay_state = "connecting" if config.relay_url else "off"
-        self.local_code_digest = code_digest(config.access_code, b"lumen-local-v1")
         self.trust_store = trust_store or DeviceTrustStore()
+        self._use_code(config.access_code)
+        self.code_changed = False
+        self.reregistering = False
 
     def authorize_device(
         self, device_id: str, device_name: str, device_token: str = "", access_code: str = ""
@@ -94,8 +97,29 @@ class HostRuntime:
         normalized = normalize_code(access_code)
         supplied = code_digest(normalized, b"lumen-local-v1")
         if normalized and secure_equal(self.local_code_digest, supplied):
-            return True, self.trust_store.pair(device_id, device_name)
+            token = self.trust_store.pair(device_id, device_name)
+            self._rotate_code()
+            return True, token
         return False, None
+
+    def _use_code(self, code: str) -> None:
+        self.access_code = code
+        self.local_code_digest = code_digest(code, b"lumen-local-v1")
+
+    def _rotate_code(self) -> None:
+        """A pairing code works once. A code fixed by LUMEN_ACCESS_CODE stays as it is."""
+        if os.getenv("LUMEN_ACCESS_CODE", "").strip():
+            return
+        self._use_code(new_access_code())
+        self.code_changed = True
+        path = self.trust_store.directory / "pairing-code"
+        try:
+            path.write_text(self.access_code + "\n", encoding="utf-8")
+            if os.name != "nt":
+                path.chmod(0o600)
+        except OSError:
+            logger.warning("Could not save the new pairing code", exc_info=True)
+        logger.info("A device was paired; a new pairing code was created")
 
     async def close(self) -> None:
         if self.remote_task:
@@ -210,9 +234,9 @@ class HostRuntime:
             logger.exception("Could not create streaming offer")
             if video_track:
                 video_track.stop()
-            await self.drop_peer(peer_id)
             with suppress(Exception):
                 await send({"type": "error", "peer_id": peer_id, "message": f"Could not start screen capture: {str(exc)[:160]}"})
+            await self.drop_peer(peer_id)
 
     def _open_control_channel(self, peer_id: str, pc: Any, video_track: Any) -> None:
         """Carry input, clipboard and live stream settings between viewer and host."""
@@ -330,6 +354,13 @@ class HostRuntime:
                     sender.track.stop()
             with suppress(Exception):
                 await pc.close()
+        # The relay checks pairing codes too, and only learns one at registration. Register
+        # again once nobody is connected; this works with any relay version.
+        if self.code_changed and not self.peers and self.remote_ws is not None:
+            self.code_changed = False
+            self.reregistering = True
+            with suppress(Exception):
+                await self.remote_ws.close()
 
     async def remote_loop(self) -> None:
         if not self.config.relay_url:
@@ -346,13 +377,14 @@ class HostRuntime:
                 logger.info("Connecting to rendezvous service %s", url)
                 async with connect(url, ping_interval=20, ping_timeout=20, max_size=256 * 1024) as ws:
                     self.remote_ws = ws
+                    self.code_changed = False
                     await ws.send(
                         json.dumps(
                             {
                                 "op": "register",
                                 "host_id": self.config.host_id,
                                 "name": self.config.name,
-                                "access_code": self.config.access_code,
+                                "access_code": self.access_code,
                             }
                         )
                     )
@@ -413,6 +445,10 @@ class HostRuntime:
                     peer_ids = list(self.peers)
                 for peer_id in peer_ids:
                     await self.drop_peer(peer_id)
+            if self.reregistering:
+                self.reregistering = False
+                await asyncio.sleep(0.2)
+                continue
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 1.8)
 
@@ -435,7 +471,12 @@ def create_host_app(
     async def lifespan(app: FastAPI):
         if config.relay_url:
             runtime.remote_task = asyncio.create_task(runtime.remote_loop(), name="lumen-relay")
+        responder = None
+        if config.bind not in {"127.0.0.1", "::1"}:
+            responder = await start_responder(config.host_id, config.name, config.port)
         yield
+        if responder:
+            responder.close()
         await runtime.close()
 
     app = FastAPI(title="Lumen Host", version=__version__, lifespan=lifespan)
