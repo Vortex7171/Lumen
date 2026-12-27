@@ -1,0 +1,151 @@
+"""Apply viewer keyboard, mouse and clipboard events. Only used when the host allows input."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+logger = logging.getLogger("lumen.input")
+
+# DOM KeyboardEvent.code -> pyautogui key name (physical keys, so shortcuts behave normally).
+KEYS = {
+    **{f"Key{c}": c.lower() for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+    **{f"Digit{n}": str(n) for n in range(10)},
+    **{f"Numpad{n}": f"num{n}" for n in range(10)},
+    **{f"F{n}": f"f{n}" for n in range(1, 25)},
+    "Enter": "enter", "NumpadEnter": "enter", "Escape": "esc", "Tab": "tab",
+    "Backspace": "backspace", "Delete": "delete", "Insert": "insert", "Space": "space",
+    "ArrowUp": "up", "ArrowDown": "down", "ArrowLeft": "left", "ArrowRight": "right",
+    "Home": "home", "End": "end", "PageUp": "pageup", "PageDown": "pagedown",
+    "ShiftLeft": "shiftleft", "ShiftRight": "shiftright",
+    "ControlLeft": "ctrlleft", "ControlRight": "ctrlright",
+    "AltLeft": "altleft", "AltRight": "altright",
+    "MetaLeft": "winleft", "MetaRight": "winright", "ContextMenu": "apps",
+    "CapsLock": "capslock", "NumLock": "numlock", "ScrollLock": "scrolllock",
+    "PrintScreen": "printscreen", "Pause": "pause",
+    "Minus": "-", "Equal": "=", "BracketLeft": "[", "BracketRight": "]", "Backslash": "\\",
+    "Semicolon": ";", "Quote": "'", "Comma": ",", "Period": ".", "Slash": "/", "Backquote": "`",
+    "NumpadAdd": "add", "NumpadSubtract": "subtract", "NumpadMultiply": "multiply",
+    "NumpadDivide": "divide", "NumpadDecimal": "decimal",
+}
+BUTTONS = {"left", "middle", "right"}
+
+
+def _unit(value: Any) -> float:
+    return max(0.0, min(1.0, float(value)))
+
+
+def _delta(value: Any, limit: int) -> int:
+    return max(-limit, min(limit, int(value)))
+
+
+class InputController:
+    def __init__(self, backend: Any = None) -> None:
+        self._backend = backend
+        # One worker keeps events in order (a release must never overtake its press).
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LumenInput")
+        self.held_keys: set[str] = set()
+        self.held_buttons: set[str] = set()
+
+    def _gui(self):
+        if self._backend is None:
+            import pyautogui
+
+            pyautogui.PAUSE = 0
+            pyautogui.FAILSAFE = False
+            self._backend = pyautogui
+        return self._backend
+
+    def submit(self, payload: dict[str, Any], monitor: dict[str, int] | None) -> None:
+        self._pool.submit(self.apply, payload, monitor)
+
+    def apply(self, payload: dict[str, Any], monitor: dict[str, int] | None = None) -> None:
+        try:
+            self._apply(payload, monitor)
+        except Exception:
+            logger.debug("Remote input could not be applied", exc_info=True)
+
+    def _apply(self, payload: dict[str, Any], monitor: dict[str, int] | None) -> None:
+        gui = self._gui()
+        event = payload.get("event")
+        if event == "move" and monitor:
+            gui.moveTo(
+                monitor["left"] + int(_unit(payload["x"]) * (monitor["width"] - 1)),
+                monitor["top"] + int(_unit(payload["y"]) * (monitor["height"] - 1)),
+            )
+        elif event == "rel":
+            dx, dy = _delta(payload["dx"], 2000), _delta(payload["dy"], 2000)
+            if sys.platform == "win32":  # games read raw input, which SetCursorPos skips
+                import ctypes
+
+                ctypes.windll.user32.mouse_event(0x0001, dx, dy, 0, 0)
+            else:
+                gui.moveRel(dx, dy)
+        elif event == "button" and payload.get("button") in BUTTONS:
+            button = payload["button"]
+            if payload.get("down"):
+                self.held_buttons.add(button)
+                gui.mouseDown(button=button)
+            else:
+                self.held_buttons.discard(button)
+                gui.mouseUp(button=button)
+        elif event == "wheel":
+            dx, dy = _delta(payload.get("dx", 0), 10), _delta(payload.get("dy", 0), 10)
+            if sys.platform == "win32":
+                import ctypes
+
+                if dy:
+                    ctypes.windll.user32.mouse_event(0x0800, 0, 0, dy * 120, 0)
+                if dx:
+                    ctypes.windll.user32.mouse_event(0x1000, 0, 0, dx * 120, 0)
+            else:
+                if dy:
+                    gui.scroll(dy)
+                if dx:
+                    gui.hscroll(dx)
+        elif event == "key" and payload.get("code") in KEYS:
+            key = KEYS[payload["code"]]
+            if payload.get("down"):
+                self.held_keys.add(key)
+                gui.keyDown(key)
+            else:
+                self.held_keys.discard(key)
+                gui.keyUp(key)
+
+    def release_all(self) -> None:
+        def release() -> None:
+            for key in list(self.held_keys):
+                self.apply_release(key=key)
+            for button in list(self.held_buttons):
+                self.apply_release(button=button)
+
+        self._pool.submit(release)
+
+    def apply_release(self, key: str = "", button: str = "") -> None:
+        try:
+            if key:
+                self._gui().keyUp(key)
+                self.held_keys.discard(key)
+            if button:
+                self._gui().mouseUp(button=button)
+                self.held_buttons.discard(button)
+        except Exception:
+            logger.debug("Could not release input", exc_info=True)
+
+    def close(self) -> None:
+        self.release_all()
+        self._pool.shutdown(wait=False)
+
+
+def read_clipboard() -> str:
+    import pyperclip
+
+    return str(pyperclip.paste())[:20000]
+
+
+def write_clipboard(value: str) -> None:
+    import pyperclip
+
+    pyperclip.copy(value[:20000])

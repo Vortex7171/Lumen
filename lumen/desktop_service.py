@@ -8,6 +8,8 @@ import secrets
 import socket
 import threading
 import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,14 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .capture import media_capabilities
-from .config import DEFAULT_HOST_PORT, HostConfig, user_config_dir
+from .config import (
+    DEFAULT_HOST_PORT,
+    HostConfig,
+    machine_name,
+    new_access_code,
+    official_relay_url,
+    user_config_dir,
+)
 from .host import _address_url, _lan_addresses, create_host_app
 
 
@@ -80,27 +89,37 @@ class DeviceStore:
         except OSError:
             pass
 
-    def add(self, name: str, address: str, host_id: str = "") -> SavedDevice:
+    def add(
+        self, name: str, address: str = "", host_id: str = "", device_id: str = ""
+    ) -> SavedDevice:
         name = name.strip()[:64]
         address = address.strip().rstrip("/")
         host_id = host_id.strip().lower()
         if not name:
             raise ValueError("Give this computer a name.")
-        try:
-            parsed = urlsplit(address)
-            _ = parsed.port
-        except ValueError as exc:
-            raise ValueError("Enter a valid computer address, including a valid port.") from exc
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("Use a complete http:// or https:// host or relay address.")
-        if parsed.username or parsed.password:
-            raise ValueError("Do not put usernames or passwords in a connection address.")
+        if address:
+            try:
+                parsed = urlsplit(address)
+                _ = parsed.port
+            except ValueError as exc:
+                raise ValueError("Enter a valid computer address, including a valid port.") from exc
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                raise ValueError("Use a complete http:// or https:// host or relay address.")
+            if parsed.username or parsed.password:
+                raise ValueError("Do not put usernames or passwords in a connection address.")
+        elif not host_id:
+            raise ValueError("Enter the Host ID, or the computer's LAN address.")
         if host_id and (not 6 <= len(host_id) <= 20 or not host_id.isalnum()):
             raise ValueError("The Host ID must be 6–20 letters or numbers.")
 
         devices = self.list()
         duplicate = next(
-            (item for item in devices if item.address == address and item.host_id == host_id),
+            (
+                item
+                for item in devices
+                if item.device_id == device_id
+                or (not device_id and item.address == address and item.host_id == host_id)
+            ),
             None,
         )
         if duplicate:
@@ -123,6 +142,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "capture_audio": False,
     "video_encoder": "auto",
     "max_width": 1920,
+    "fps": 60,
+    "bitrate_kbps": 15000,
+    "relay_mode": "official",
+    "host_name": "",
+    "autostart_host": False,
 }
 
 
@@ -143,6 +167,8 @@ class SettingsStore:
             for key in values:
                 if key in payload:
                     values[key] = payload[key]
+            if "relay_mode" not in payload and payload.get("relay_url"):
+                values["relay_mode"] = "custom"
         return values
 
     def write(self, values: dict[str, Any]) -> dict[str, Any]:
@@ -170,6 +196,11 @@ class SettingsPayload(BaseModel):
     capture_audio: bool = False
     video_encoder: str = Field(default="auto", pattern="^(auto|software|nvenc|qsv|amf|vaapi|videotoolbox)$")
     max_width: int = Field(default=1920, ge=1280, le=7680)
+    fps: int = Field(default=60, ge=30, le=144)
+    bitrate_kbps: int = Field(default=15000, ge=1000, le=100_000)
+    relay_mode: str = Field(default="official", pattern="^(official|custom|off)$")
+    host_name: str = Field(default="", max_length=64)
+    autostart_host: bool = False
 
 
 def normalize_relay_url(value: str) -> str:
@@ -191,9 +222,60 @@ def normalize_relay_url(value: str) -> str:
     return relay.rstrip("/")
 
 
+def effective_relay_url(values: dict[str, Any]) -> str:
+    mode = values.get("relay_mode", "official")
+    if mode == "off":
+        return ""
+    if mode == "custom":
+        return str(values.get("relay_url", "")).strip()
+    return official_relay_url()
+
+
+def public_settings(values: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **values,
+        "official_relay_url": official_relay_url(),
+        "effective_relay_url": effective_relay_url(values),
+        "default_host_name": machine_name(),
+    }
+
+
+def fetch_json(url: str, timeout: float = 3.0) -> dict[str, Any]:
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return json.loads(response.read(65536))
+
+
+def web_base(url: str) -> str:
+    """HTTP form of a relay or host URL, or an empty string if it is not one."""
+    parsed = urlsplit(url.strip().rstrip("/"))
+    scheme = {"http": "http", "ws": "http", "https": "https", "wss": "https"}.get(parsed.scheme)
+    return f"{scheme}://{parsed.netloc}{parsed.path}" if scheme and parsed.netloc else ""
+
+
+def device_presence(device: SavedDevice, relay: str) -> str:
+    try:
+        if device.address and not device.host_id:
+            fetch_json(web_base(device.address) + "/api/health", 2.0)
+            return "online"
+        base = web_base(device.address or relay)
+        if not base:
+            return "unknown"
+        data = fetch_json(f"{base}/api/hosts/{device.host_id}", 2.5)
+        if not data.get("online"):
+            return "offline"
+        return "busy" if data.get("busy") else "online"
+    except (OSError, ValueError):
+        return "offline" if device.address and not device.host_id else "unknown"
+
+
+class RelayTestPayload(BaseModel):
+    url: str = Field(min_length=8, max_length=512)
+
+
 class DevicePayload(BaseModel):
     name: str = Field(min_length=1, max_length=64)
-    address: str = Field(min_length=8, max_length=512)
+    address: str = Field(default="", max_length=512)
+    device_id: str = Field(default="", max_length=32)
     host_id: str = Field(default="", max_length=20)
 
 
@@ -214,7 +296,7 @@ class HostController:
             import uvicorn
 
             values = self.settings.read()
-            relay_url = str(values.get("relay_url", "")).strip() or None
+            relay_url = effective_relay_url(values) or None
             config = HostConfig.from_env(
                 bind="0.0.0.0",
                 port=int(values["host_port"]),
@@ -223,6 +305,9 @@ class HostController:
                 capture_audio=bool(values["capture_audio"]),
                 video_encoder=str(values["video_encoder"]),
                 max_width=int(values["max_width"]),
+                fps=int(values["fps"]),
+                bitrate_kbps=int(values["bitrate_kbps"]),
+                name=str(values["host_name"]).strip() or machine_name(),
             )
             host_app = create_host_app(config)
             self.runtime = host_app.state.runtime
@@ -285,11 +370,11 @@ class HostController:
                     "pairing_code": "",
                     "urls": [],
                     "trusted_devices": [],
+                    "relay_state": "off",
+                    "viewers": 0,
                 }
             urls = [_address_url("127.0.0.1", config.port)]
             urls.extend(_address_url(address, config.port) for address in _lan_addresses())
-            if config.relay_url:
-                urls.append(config.relay_url)
             trusted = self.runtime.trust_store.list_devices() if self.runtime else []
             return {
                 "running": True,
@@ -298,7 +383,24 @@ class HostController:
                 "urls": urls,
                 "relay_url": config.relay_url or "",
                 "trusted_devices": trusted,
+                "relay_state": self.runtime.relay_state if self.runtime else "off",
+                "viewers": len(self.runtime.peers) if self.runtime else 0,
             }
+
+    def restart_if_running(self) -> None:
+        with self._lock:
+            if self.server is not None:
+                self.stop()
+                self.start()
+
+    def new_code(self) -> dict[str, Any]:
+        with self._lock:
+            path = user_config_dir() / "pairing-code"
+            path.write_text(new_access_code() + "\n", encoding="utf-8")
+            if os.name != "nt":
+                path.chmod(0o600)
+            self.restart_if_running()
+            return self.snapshot()
 
     def revoke(self, device_id: str) -> bool:
         with self._lock:
@@ -345,11 +447,45 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
     @app.post("/api/desktop/devices", status_code=201)
     def add_device(payload: DevicePayload) -> dict[str, Any]:
         try:
-            return asdict(devices.add(payload.name, payload.address, payload.host_id))
+            return asdict(
+                devices.add(payload.name, payload.address, payload.host_id, payload.device_id)
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/desktop/presence")
+    def presence() -> dict[str, str]:
+        relay = effective_relay_url(settings.read())
+        saved = devices.list()
+        if not saved:
+            return {}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            states = pool.map(lambda item: device_presence(item, relay), saved)
+            return {item.device_id: state for item, state in zip(saved, states, strict=True)}
+
+    @app.post("/api/desktop/relay/test")
+    def test_relay(payload: RelayTestPayload) -> dict[str, Any]:
+        base = web_base(payload.url)
+        if not base:
+            raise HTTPException(status_code=400, detail="Enter an http(s):// relay address.")
+        started = time.monotonic()
+        try:
+            data = fetch_json(base + "/api/health", 4.0)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"No Lumen relay answered: {exc}") from exc
+        return {
+            "latency_ms": round((time.monotonic() - started) * 1000),
+            "relaying": bool(data.get("turn_available")),
+        }
+
+    @app.post("/api/desktop/host/new-code")
+    def new_pairing_code() -> dict[str, Any]:
+        try:
+            return host.new_code()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.delete("/api/desktop/devices/{device_id}")
     def remove_device(device_id: str) -> dict[str, bool]:
@@ -358,7 +494,7 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
 
     @app.get("/api/desktop/settings")
     def get_settings() -> dict[str, Any]:
-        return settings.read()
+        return public_settings(settings.read())
 
     @app.put("/api/desktop/settings")
     def put_settings(payload: SettingsPayload) -> dict[str, Any]:
@@ -368,8 +504,10 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
-            return settings.write(values)
-        except RuntimeError as exc:
+            saved = settings.write(values)
+            host.restart_if_running()
+            return public_settings(saved)
+        except (OSError, RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.get("/api/desktop/host")
@@ -400,6 +538,12 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
             return media_capabilities()
         except (OSError, RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    if settings.read().get("autostart_host"):
+        try:
+            host.start()
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Could not start hosting automatically: {exc}", flush=True)
 
     return app
 

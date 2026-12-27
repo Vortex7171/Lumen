@@ -48,19 +48,18 @@ def test_local_pairing_accepts_code_and_sends_offer(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runtime, "start_peer", fake_start_peer)
     monkeypatch.setattr(runtime, "accept_answer", fake_accept_answer)
-    with TestClient(app) as client:
-        with client.websocket_connect("/ws/local") as socket:
-            socket.send_json({
-                "access_code": "abcd-efgh-jklm",
-                "device_id": "viewer-device-01",
-                "device_name": "Test Viewer",
-            })
-            paired = socket.receive_json()
-            assert paired["type"] == "device_trusted"
-            assert len(paired["token"]) >= 32
-            joined = socket.receive_json()
-            assert joined["type"] == "joined"
-            offer = socket.receive_json()
-            assert offer["type"] == "offer"
-            socket.send_json({"type": "answer", "sdp": "fake-answer"})
-            socket.send_json({"type": "close"})
+    with TestClient(app) as client, client.websocket_connect("/ws/local") as socket:
+        socket.send_json({
+            "access_code": "abcd-efgh-jklm",
+            "device_id": "viewer-device-01",
+            "device_name": "Test Viewer",
+        })
+        paired = socket.receive_json()
+        assert paired["type"] == "device_trusted"
+        assert len(paired["token"]) >= 32
+        joined = socket.receive_json()
+        assert joined["type"] == "joined"
+        offer = socket.receive_json()
+        assert offer["type"] == "offer"
+        socket.send_json({"type": "answer", "sdp": "fake-answer"})
+        socket.send_json({"type": "close"})

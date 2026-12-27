@@ -7,7 +7,7 @@ This deployment runs the Lumen WebSocket rendezvous/signalling service, Caddy HT
 - A Linux VPS with a public IPv4 address. Public IPv6 is recommended where available.
 - Docker Engine and the Docker Compose plugin.
 - A DNS hostname whose A record points at the VPS. Add an AAAA record only when the VPS has working IPv6.
-- Firewall access to TCP 80/443, TCP+UDP 3478, and UDP 49160–49200. Keep your SSH port open.
+- Firewall access to TCP 80/443, TCP+UDP 3478, and UDP 49160–49660. Keep your SSH port open.
 
 ## Install
 

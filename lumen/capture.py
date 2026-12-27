@@ -1,3 +1,10 @@
+"""Screen and system-audio capture.
+
+Video goes screen -> FFmpeg (GPU or x264) -> H.264 access units -> WebRTC. FFmpeg is fed
+raw BGRA so scaling and colour conversion happen natively, and its FLV output is used
+because every frame is length-prefixed and can be forwarded the moment it is encoded.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +16,8 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -24,30 +33,61 @@ HARDWARE_ENCODERS = {
     "amf": "h264_amf",
     "videotoolbox": "h264_videotoolbox",
 }
+ENCODERS = {**HARDWARE_ENCODERS, "software": "libx264"}
+START_CODE = b"\x00\x00\x00\x01"
 
 
-def _grab_screen(maximum_width: int):
-    try:
-        import mss
-        import numpy as np
-    except ImportError as exc:
-        raise RuntimeError("Screen capture dependencies are missing. Reinstall Lumen.") from exc
+@dataclass(frozen=True)
+class StreamSettings:
+    monitor: int = 1
+    max_width: int = 1920
+    fps: int = 60
+    bitrate_kbps: int = 15000
+
+    def clamped(self) -> StreamSettings:
+        return StreamSettings(
+            monitor=max(1, int(self.monitor)),
+            max_width=max(640, min(int(self.max_width), 7680)),
+            fps=max(15, min(int(self.fps), 144)),
+            bitrate_kbps=max(1000, min(int(self.bitrate_kbps), 100_000)),
+        )
+
+
+def list_monitors() -> list[dict[str, int]]:
+    import mss
 
     with mss.mss() as sct:
-        monitors = sct.monitors
+        return [
+            {"id": index, **{key: int(mon[key]) for key in ("left", "top", "width", "height")}}
+            for index, mon in enumerate(sct.monitors[1:], start=1)
+        ]
+
+
+class ScreenGrabber:
+    """One capture handle, owned by a single thread (mss handles are not shareable)."""
+
+    def __init__(self) -> None:
+        import mss
+
+        self._sct = mss.mss()
+
+    def grab(self, monitor: int) -> tuple[bytes, int, int]:
+        monitors = self._sct.monitors
         if len(monitors) < 2:
             raise RuntimeError("No desktop display was found.")
-        image = np.asarray(sct.grab(monitors[1]), dtype=np.uint8)
-    rgb = image[:, :, :3][:, :, ::-1].copy()
-    height, width = rgb.shape[:2]
-    if width > maximum_width:
-        new_height = max(1, round(height * maximum_width / width))
-        from PIL import Image
+        shot = self._sct.grab(monitors[monitor if monitor < len(monitors) else 1])
+        return bytes(shot.raw), shot.width, shot.height
 
-        rgb = np.asarray(
-            Image.fromarray(rgb).resize((maximum_width, new_height), Image.Resampling.LANCZOS)
-        )
-    return rgb
+    def close(self) -> None:
+        self._sct.close()
+
+
+def output_size(width: int, height: int, max_width: int) -> tuple[int, int]:
+    """Fit inside max_width, keeping aspect ratio and the even sizes H.264 4:2:0 needs."""
+    if width > max_width:
+        height = round(height * max_width / width)
+        width = max_width
+    return max(2, width - width % 2), max(2, height - height % 2)
 
 
 def _ffmpeg_executable() -> str | None:
@@ -65,11 +105,7 @@ def _ffmpeg_executable() -> str | None:
     return None
 
 
-def available_video_encoders() -> set[str]:
-    """Return hardware H.264 encoders compiled into the available FFmpeg binary."""
-    executable = _ffmpeg_executable()
-    if not executable:
-        return set()
+def _compiled_encoders(executable: str) -> set[str]:
     try:
         result = subprocess.run(
             [executable, "-hide_banner", "-encoders"],
@@ -77,396 +113,297 @@ def available_video_encoders() -> set[str]:
             text=True,
             timeout=8,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
         return set()
     output = result.stdout + result.stderr
-    return {
-        key
-        for key, codec in HARDWARE_ENCODERS.items()
-        if codec in output
-    }
+    return {key for key, codec in ENCODERS.items() if codec in output}
+
+
+def available_video_encoders() -> set[str]:
+    """Return hardware H.264 encoders compiled into the available FFmpeg binary."""
+    executable = _ffmpeg_executable()
+    return _compiled_encoders(executable) - {"software"} if executable else set()
 
 
 def _encoder_options(encoder: str) -> list[str]:
-    codec = HARDWARE_ENCODERS[encoder]
-    if encoder == "vaapi":
-        return [
-            "-filter_hw_device", "va",
-            "-vf", "format=nv12,hwupload",
-            "-c:v", codec,
-        ]
-    if encoder == "qsv":
-        return [
-            "-filter_hw_device", "hw",
-            "-vf", "format=nv12,hwupload=extra_hw_frames=64",
-            "-c:v", codec, "-preset", "veryfast", "-look_ahead", "0",
-        ]
-    if encoder == "nvenc":
-        return ["-c:v", codec, "-preset", "p1", "-tune", "ll", "-rc", "cbr"]
-    if encoder == "amf":
-        return ["-c:v", codec, "-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr"]
-    return ["-c:v", codec, "-realtime", "1", "-allow_sw", "0"]
+    options = {
+        "software": ["-preset", "superfast", "-tune", "zerolatency"],
+        "nvenc": ["-preset", "p4", "-tune", "ull", "-rc", "cbr", "-zerolatency", "1", "-delay", "0"],
+        "qsv": ["-preset", "veryfast", "-look_ahead", "0", "-async_depth", "1"],
+        "amf": ["-usage", "ultralowlatency", "-quality", "balanced", "-rc", "cbr"],
+        "videotoolbox": ["-realtime", "1", "-allow_sw", "0"],
+        "vaapi": [],
+    }[encoder]
+    return ["-c:v", ENCODERS[encoder], *options]
 
 
 def _ffmpeg_command(
     executable: str,
     encoder: str,
-    width: int,
-    height: int,
-    fps: int,
+    size: tuple[int, int],
+    target: tuple[int, int],
+    settings: StreamSettings,
     *,
     probe: bool,
 ) -> list[str]:
     command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin"]
+    filters = (
+        f"scale={target[0]}:{target[1]}:flags=bilinear:out_color_matrix=bt709:out_range=tv"
+    )
     if encoder == "vaapi":
         device = os.getenv("LUMEN_VAAPI_DEVICE", "/dev/dri/renderD128")
-        command.extend(["-init_hw_device", f"vaapi=va:{device}"])
-    elif encoder == "qsv":
-        command.extend(["-init_hw_device", "qsv=hw"])
-    command.extend([
-        "-f", "rawvideo", "-pixel_format", "rgb24",
-        "-video_size", f"{width}x{height}", "-framerate", str(fps),
-        "-i", "pipe:0", "-an",
-    ])
-    command.extend(_encoder_options(encoder))
-    if encoder not in {"vaapi", "qsv"}:
-        command.extend(["-pix_fmt", "yuv420p"])
-    command.extend([
-        "-profile:v", "baseline",
-        "-b:v", "6M", "-maxrate", "6M", "-bufsize", "12M",
-        "-g", str(fps * 2), "-bf", "0", "-flags", "low_delay",
-    ])
-    if probe:
-        command.extend(["-frames:v", "1", "-f", "null", "-"])
+        command += ["-init_hw_device", f"vaapi=va:{device}", "-filter_hw_device", "va"]
+        filters += ",format=nv12,hwupload"
     else:
-        command.extend([
-            "-bsf:v", "h264_metadata=aud=insert",
-            "-flush_packets", "1", "-f", "h264", "pipe:1",
-        ])
-    return command
+        filters += ",format=nv12" if encoder == "qsv" else ",format=yuv420p"
+    command += [
+        "-probesize", "32", "-analyzeduration", "0",
+        "-f", "rawvideo", "-pixel_format", "bgr0",
+        "-video_size", f"{size[0]}x{size[1]}", "-framerate", str(settings.fps),
+        "-i", "pipe:0", "-an", "-vf", filters,
+    ]
+    rate = f"{settings.bitrate_kbps}k"
+    command += _encoder_options(encoder)
+    command += [
+        "-profile:v", "high",
+        "-b:v", rate, "-maxrate", rate,
+        # A small buffer keeps keyframes small, which matters more than peak quality.
+        "-bufsize", f"{max(500, settings.bitrate_kbps // 4)}k",
+        "-g", str(settings.fps), "-bf", "0", "-flags", "+low_delay+global_header",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+    ]
+    if probe:
+        return [*command, "-frames:v", "1", "-f", "null", "-"]
+    return [*command, "-flush_packets", "1", "-f", "flv", "-flvflags", "no_duration_filesize", "pipe:1"]
 
 
-def _probe_encoder(executable: str, encoder: str, frame) -> bool:
-    height, width = frame.shape[:2]
-    command = _ffmpeg_command(executable, encoder, width, height, 30, probe=True)
+def _probe_encoder(
+    executable: str, encoder: str, frame: tuple[bytes, int, int], settings: StreamSettings
+) -> bool:
+    data, width, height = frame
+    target = output_size(width, height, settings.max_width)
+    command = _ffmpeg_command(executable, encoder, (width, height), target, settings, probe=True)
     try:
         result = subprocess.run(
             command,
-            input=frame.tobytes(),
+            input=data,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             timeout=12,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
     if result.returncode:
         logger.info(
-            "Hardware encoder %s did not initialise: %s",
+            "Encoder %s did not initialise: %s",
             encoder,
             result.stderr.decode("utf-8", errors="replace")[-500:],
         )
-        return False
-    return True
+    return result.returncode == 0
 
 
-def _start_codes(data: bytearray) -> list[tuple[int, int]]:
-    found: list[tuple[int, int]] = []
-    index = 0
-    length = len(data)
-    while index + 3 < length:
-        if data[index:index + 4] == b"\x00\x00\x00\x01":
-            found.append((index, 4))
-            index += 4
-        elif data[index:index + 3] == b"\x00\x00\x01":
-            found.append((index, 3))
-            index += 3
-        else:
+class FlvH264Parser:
+    """Turn FLV video tags into Annex B access units."""
+
+    def __init__(self) -> None:
+        self.parameter_sets = b""
+        self.length_size = 4
+
+    def tag(self, data: bytes) -> bytes | None:
+        if len(data) < 5 or data[0] & 0x0F != 7:
+            return None
+        if data[1] == 0:
+            self._configure(data[5:])
+            return None
+        if data[1] != 1:
+            return None
+        out = bytearray(self.parameter_sets if data[0] >> 4 == 1 else b"")
+        index = 5
+        while index + self.length_size <= len(data):
+            size = int.from_bytes(data[index : index + self.length_size], "big")
+            index += self.length_size
+            out += START_CODE + data[index : index + size]
+            index += size
+        return bytes(out) or None
+
+    def _configure(self, record: bytes) -> None:
+        self.length_size = (record[4] & 3) + 1
+        out = bytearray()
+        index = 5
+        for mask in (0x1F, 0xFF):  # SPS list, then PPS list
+            count = record[index] & mask
             index += 1
-    return found
+            for _ in range(count):
+                size = int.from_bytes(record[index : index + 2], "big")
+                index += 2
+                out += START_CODE + record[index : index + size]
+                index += size
+        self.parameter_sets = bytes(out)
 
 
-class DesktopVideoTrack:
-    """Factory for the software aiortc screen track (kept as the safe fallback)."""
+class LiveVideoTrack(VideoStreamTrack):
+    """H.264 screen track whose display, size, frame rate and bitrate can change live."""
 
-    @staticmethod
-    def create(max_width: int = 1920):
-        try:
-            import numpy as np
-            from aiortc import VideoStreamTrack
-            from av import VideoFrame
-        except ImportError as exc:  # pragma: no cover - depends on release extras
-            raise RuntimeError(
-                "Screen streaming dependencies are missing. Install Lumen with its full dependencies."
-            ) from exc
-
-        class _Track(VideoStreamTrack):
-            def __init__(self) -> None:
-                super().__init__()
-                self.max_width = max(640, min(max_width, 3840))
-
-            async def recv(self):
-                if self.readyState == "ended":
-                    raise RuntimeError("Screen capture has stopped")
-                pts, time_base = await self.next_timestamp()
-                try:
-                    rgb = await asyncio.to_thread(_grab_screen, self.max_width)
-                except Exception:
-                    logger.exception("Screen capture failed")
-                    await asyncio.sleep(0.25)
-                    rgb = np.zeros((720, 1280, 3), dtype=np.uint8)
-                frame = VideoFrame.from_ndarray(rgb, format="rgb24")
-                frame.pts = pts
-                frame.time_base = time_base
-                return frame
-
-        return _Track()
-
-
-class FFmpegH264Track(VideoStreamTrack):
-    """Low-latency H.264 packet track backed by FFmpeg's platform hardware encoder."""
-
-    def __init__(self, encoder: str, max_width: int, initial_frame) -> None:
+    def __init__(self, executable: str, encoder: str, settings: StreamSettings) -> None:
         super().__init__()
-        self._packet_type = Packet
-        self._encoder = encoder
-        self._max_width = max_width
-        self._fps = 30
-        self._pts = 0
-        self._frames: queue.Queue[bytes | None] = queue.Queue(maxsize=4)
-        self._access_unit = bytearray()
-        self._has_vcl = False
-        self._reader_error: str | None = None
-        self._stopped = False
-        self._stop_event = threading.Event()
-        executable = _ffmpeg_executable()
-        if not executable:
-            raise RuntimeError("FFmpeg was not found. Install FFmpeg or use Automatic/Software encoding.")
-        height, width = initial_frame.shape[:2]
-        command = _ffmpeg_command(executable, encoder, width, height, self._fps, probe=False)
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            self._process = subprocess.Popen(
-                command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                bufsize=0,
-                creationflags=creationflags,
-            )
-        except OSError as exc:
-            raise RuntimeError(f"Could not start FFmpeg's {HARDWARE_ENCODERS[encoder]} encoder: {exc}") from exc
-        self._reader = threading.Thread(target=self._read_output, name="LumenEncoderOutput", daemon=True)
-        self._producer = threading.Thread(
-            target=self._capture_loop,
-            args=(initial_frame,),
-            name="LumenEncoderCapture",
-            daemon=True,
+        self.encoder = encoder
+        self.settings = settings.clamped()
+        self._executable = executable
+        self._frames: queue.Queue[bytes | None] = queue.Queue(maxsize=3)
+        self._halt = threading.Event()
+        self._process: subprocess.Popen | None = None
+        self._error = ""
+        self._started = time.monotonic()
+        self._last_pts = -1
+        self._thread = threading.Thread(target=self._capture_loop, name="LumenCapture", daemon=True)
+        self._thread.start()
+
+    def configure(self, **changes: int) -> None:
+        self.settings = replace(self.settings, **changes).clamped()
+
+    def _spawn(self, size: tuple[int, int], settings: StreamSettings) -> None:
+        target = output_size(*size, settings.max_width)
+        command = _ffmpeg_command(
+            self._executable, self.encoder, size, target, settings, probe=False
         )
-        self._reader.start()
-        self._producer.start()
+        self._process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        threading.Thread(
+            target=self._read_output, args=(self._process,), name="LumenEncoder", daemon=True
+        ).start()
 
-    @property
-    def kind(self) -> str:
-        return "video"
-
-    @property
-    def hardware_encoder(self) -> str:
-        return self._encoder
-
-    def _enqueue_access_unit(self) -> None:
-        if not self._has_vcl or not self._access_unit:
-            self._access_unit.clear()
-            self._has_vcl = False
-            return
-        payload = bytes(self._access_unit)
-        self._access_unit.clear()
-        self._has_vcl = False
+    def _read_output(self, process: subprocess.Popen) -> None:
+        parser = FlvH264Parser()
+        stream = process.stdout
         try:
-            self._frames.put_nowait(payload)
-        except queue.Full:
-            try:
-                self._frames.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._frames.put_nowait(payload)
-            except queue.Full:
-                pass
-
-    def _consume_nal(self, nal: bytes) -> None:
-        starts = _start_codes(bytearray(nal))
-        if not starts:
-            return
-        start, prefix = starts[0]
-        if len(nal) <= start + prefix:
-            return
-        nal_type = nal[start + prefix] & 0x1F
-        if nal_type == 9:  # Access Unit Delimiter
-            if self._has_vcl:
-                self._enqueue_access_unit()
-            self._access_unit.extend(nal)
-            return
-        self._access_unit.extend(nal)
-        if 1 <= nal_type <= 5:
-            self._has_vcl = True
-
-    def _read_output(self) -> None:
-        assert self._process.stdout is not None
-        buffer = bytearray()
-        try:
-            while True:
-                chunk = self._process.stdout.read(65536)
-                if not chunk:
+            stream.read(13)  # FLV header + first PreviousTagSize
+            while not self._halt.is_set() and process is self._process:
+                header = stream.read(11)
+                if len(header) < 11:
                     break
-                buffer.extend(chunk)
-                starts = _start_codes(buffer)
-                if len(starts) < 2:
-                    continue
-                for index in range(len(starts) - 1):
-                    start = starts[index][0]
-                    end = starts[index + 1][0]
-                    self._consume_nal(bytes(buffer[start:end]))
-                buffer = buffer[starts[-1][0]:]
-            if buffer:
-                self._consume_nal(bytes(buffer))
-            self._enqueue_access_unit()
-        except Exception as exc:
-            self._reader_error = str(exc)
-            logger.exception("FFmpeg output reader failed")
-        finally:
-            try:
-                self._frames.put_nowait(None)
-            except queue.Full:
-                try:
-                    self._frames.get_nowait()
-                    self._frames.put_nowait(None)
-                except queue.Empty:
-                    pass
+                size = int.from_bytes(header[1:4], "big")
+                body = stream.read(size + 4)
+                if len(body) < size + 4:
+                    break
+                unit = parser.tag(body[:size]) if header[0] == 9 else None
+                # Waiting here (not dropping) keeps the H.264 reference chain intact.
+                while unit and not self._halt.is_set() and process is self._process:
+                    try:
+                        self._frames.put(unit, timeout=0.1)
+                        unit = None
+                    except queue.Full:
+                        pass
+        except (OSError, ValueError, IndexError) as exc:
+            logger.debug("Encoder output ended: %s", exc)
 
-    def _write_frame(self, data: bytes) -> None:
-        assert self._process.stdin is not None
-        remaining = memoryview(data)
-        while remaining:
-            written = self._process.stdin.write(remaining)
-            if written is None or written <= 0:
-                raise BrokenPipeError("FFmpeg input pipe stopped accepting frame data")
-            remaining = remaining[written:]
-        self._process.stdin.flush()
-
-    def _capture_loop(self, initial_frame) -> None:
-        frame = initial_frame
+    def _retire(self) -> None:
+        process, self._process = self._process, None
+        if process is None:
+            return
+        process.kill()
         try:
-            while not self._stop_event.is_set():
-                started = time.monotonic()
-                if frame is None:
-                    frame = _grab_screen(self._max_width)
-                self._write_frame(frame.tobytes())
-                frame = None
-                delay = (1 / self._fps) - (time.monotonic() - started)
-                if delay > 0:
-                    self._stop_event.wait(delay)
-        except (BrokenPipeError, OSError) as exc:
-            self._reader_error = f"FFmpeg stopped accepting frames: {exc}"
-        except Exception as exc:
-            self._reader_error = str(exc)
-            logger.exception("Hardware encoder capture loop failed")
-        finally:
-            try:
-                if self._process.stdin:
-                    self._process.stdin.close()
-            except OSError:
-                pass
-
-    async def recv(self):
-        if self._stopped:
-            raise RuntimeError("Video capture has stopped")
+            process.stdin.close()
+        except OSError:
+            pass
         try:
-            encoded = await asyncio.to_thread(self._frames.get, True, 3.0)
-            if encoded is None:
-                detail = self._reader_error or "FFmpeg stopped producing frames."
-                raise RuntimeError(detail)
-            if self._process.poll() is not None and not encoded:
-                detail = self._reader_error or "FFmpeg exited while encoding."
-                raise RuntimeError(f"The {self._encoder} encoder stopped: {detail}")
-            packet = self._packet_type(encoded)
-            packet.pts = self._pts
-            packet.time_base = Fraction(1, self._fps)
-            self._pts += 1
-            return packet
-        except queue.Empty as exc:
-            detail = self._reader_error or "No encoded video frame arrived before the timeout."
-            raise RuntimeError(f"The {self._encoder} encoder timed out: {detail}") from exc
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            logger.warning("FFmpeg did not exit")
+
+    def _capture_loop(self) -> None:
+        grabber = None
+        active = None
+        deadline = time.monotonic()
+        try:
+            grabber = ScreenGrabber()
+            while not self._halt.is_set():
+                settings = self.settings
+                data, width, height = grabber.grab(settings.monitor)
+                wanted = (settings, width, height)
+                if wanted != active:
+                    self._retire()
+                    self._spawn((width, height), settings)
+                    active = wanted
+                self._process.stdin.write(data)
+                self._process.stdin.flush()
+                deadline = max(deadline + 1 / settings.fps, time.monotonic())
+                self._halt.wait(deadline - time.monotonic())
+        except Exception as exc:
+            if not self._halt.is_set():
+                self._error = str(exc)
+                logger.exception("Screen capture stopped")
+        finally:
+            self._retire()
+            if grabber:
+                grabber.close()
+            if not self._halt.is_set():
+                self._frames.put(None)
+
+    async def recv(self) -> Packet:
+        while True:
+            if self._halt.is_set():
+                raise RuntimeError("Video capture has stopped")
+            try:
+                unit = await asyncio.to_thread(self._frames.get, True, 0.5)
+                break
+            except queue.Empty:
+                continue
+        if unit is None:
+            self.stop()
+            raise RuntimeError(self._error or "Screen capture stopped.")
+        packet = Packet(unit)
+        self._last_pts = max(self._last_pts + 1, int((time.monotonic() - self._started) * 90000))
+        packet.pts = self._last_pts
+        packet.time_base = Fraction(1, 90000)
+        return packet
 
     def stop(self) -> None:
-        if self._stopped:
-            return
-        self._stopped = True
-        self._stop_event.set()
-        if self._producer.is_alive():
-            self._producer.join(timeout=1.5)
-        try:
-            self._process.wait(timeout=1.5)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait(timeout=1.0)
-        if self._process.stdout:
-            self._process.stdout.close()
-        if self._reader.is_alive():
-            self._reader.join(timeout=0.5)
+        if not self._halt.is_set():
+            self._halt.set()
+            if self._process:
+                self._process.kill()  # unblock a pending write
+            self._thread.join(timeout=3)
         super().stop()
 
 
-def create_video_track(max_width: int = 1920, preferred_encoder: str = "auto"):
-    """Choose a working platform encoder, then fall back to aiortc software encoding."""
+def create_video_track(settings: StreamSettings, preferred_encoder: str = "auto") -> LiveVideoTrack:
+    """Pick the first encoder that really works here; x264 is the last resort."""
     preferred = (preferred_encoder or "auto").lower()
-    if preferred == "software":
-        return DesktopVideoTrack.create(max_width)
-
+    if preferred != "auto" and preferred not in ENCODERS:
+        raise ValueError(f"Unknown video encoder: {preferred}")
     executable = _ffmpeg_executable()
     if not executable:
-        if preferred != "auto":
-            raise RuntimeError("FFmpeg was not found. Install FFmpeg or select Automatic encoding.")
-        return DesktopVideoTrack.create(max_width)
-
-    try:
-        initial = _grab_screen(max_width)
-    except (OSError, RuntimeError, ImportError):
-        logger.info("Could not probe the display for hardware encoding; using software capture.")
-        return DesktopVideoTrack.create(max_width)
-    compiled = available_video_encoders()
+        raise RuntimeError("FFmpeg was not found. Install FFmpeg and try again.")
     order = {
-        "windows": ["nvenc", "qsv", "amf", "vaapi"],
+        "windows": ["nvenc", "qsv", "amf"],
         "linux": ["nvenc", "qsv", "vaapi", "amf"],
         "darwin": ["videotoolbox"],
     }.get(platform.system().lower(), list(HARDWARE_ENCODERS))
-    candidates = order if preferred == "auto" else [preferred]
-    if any(item not in HARDWARE_ENCODERS for item in candidates):
-        raise ValueError(f"Unknown video encoder: {preferred}")
-
+    candidates = [*order, "software"] if preferred == "auto" else [preferred]
+    compiled = _compiled_encoders(executable)
+    settings = settings.clamped()
+    grabber = ScreenGrabber()
+    try:
+        frame = grabber.grab(settings.monitor)
+    finally:
+        grabber.close()
     for candidate in candidates:
-        if candidate not in compiled:
-            continue
-        if _probe_encoder(executable, candidate, initial):
-            try:
-                track = FFmpegH264Track(candidate, max_width, initial)
-            except Exception:
-                if preferred != "auto":
-                    raise
-                logger.exception("Could not start %s after its probe succeeded; trying software encoding.", candidate)
-                continue
-            logger.info("Using hardware video encoder: %s", HARDWARE_ENCODERS[candidate])
-            return track
-
-    if preferred != "auto":
-        codec = HARDWARE_ENCODERS[preferred]
-        raise RuntimeError(
-            f"{codec} is not available or could not initialise. Check FFmpeg, the graphics driver, "
-            "and OS permissions, or select Automatic encoding."
-        )
-    logger.info("No usable hardware H.264 encoder found; using software encoding.")
-    return DesktopVideoTrack.create(max_width)
+        if candidate in compiled and _probe_encoder(executable, candidate, frame, settings):
+            logger.info("Using video encoder: %s", ENCODERS[candidate])
+            return LiveVideoTrack(executable, candidate, settings)
+    raise RuntimeError(
+        f"{ENCODERS.get(preferred, 'No H.264 encoder')} could not start. "
+        "Check FFmpeg and the graphics driver, or select Automatic encoding."
+    )
 
 
 class DesktopAudioTrack:
@@ -487,49 +424,48 @@ class DesktopAudioTrack:
         class _Track(AudioStreamTrack):
             def __init__(self) -> None:
                 super().__init__()
+                # Audio backends are thread-affine, so one thread owns the recorder.
+                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LumenAudio")
+                self._recorder = self._pool.submit(self._open).result(timeout=5)
+                self._timestamp = 0
+
+            @staticmethod
+            def _open():
                 speaker = sc.default_speaker()
-                self.recorder = speaker.recorder(samplerate=48000, channels=2)
-                self.recorder.__enter__()
-                self.timestamp = 0
+                loopback = sc.get_microphone(str(speaker.id), include_loopback=True)
+                recorder = loopback.recorder(samplerate=48000, channels=2, blocksize=480)
+                recorder.__enter__()
+                return recorder
 
             async def recv(self):
                 if self.readyState == "ended":
                     raise RuntimeError("System audio capture has stopped")
-                samples = await asyncio.to_thread(self.recorder.record, numframes=960)
-                samples = np.asarray(samples, dtype=np.float32)
-                if samples.ndim == 1:
-                    samples = np.column_stack((samples, samples))
-                if samples.shape[1] == 1:
-                    samples = np.repeat(samples, 2, axis=1)
-                samples = samples[:960, :2]
-                if samples.shape[0] < 960:
-                    padding = np.zeros((960 - samples.shape[0], 2), dtype=np.float32)
-                    samples = np.concatenate((samples, padding), axis=0)
-                pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype(np.int16)
+                loop = asyncio.get_running_loop()
+                samples = await loop.run_in_executor(self._pool, self._recorder.record, 960)
+                pcm = np.zeros((960, 2), dtype=np.int16)
+                samples = np.atleast_2d(np.asarray(samples, dtype=np.float32))[:960]
+                pcm[: len(samples)] = np.clip(samples[:, [0, -1]], -1.0, 1.0) * 32767
                 frame = AudioFrame(format="s16", layout="stereo", samples=960)
                 frame.planes[0].update(pcm.tobytes())
                 frame.sample_rate = 48000
-                frame.pts = self.timestamp
+                frame.pts = self._timestamp
                 frame.time_base = Fraction(1, 48000)
-                self.timestamp += 960
+                self._timestamp += 960
                 return frame
 
             def stop(self) -> None:
                 if self.readyState == "ended":
                     return
-                try:
-                    self.recorder.__exit__(None, None, None)
-                finally:
-                    super().stop()
+                self._pool.submit(self._recorder.__exit__, None, None, None)
+                self._pool.shutdown(wait=False)
+                super().stop()
 
         return _Track()
-
 
 
 def media_capabilities() -> dict[str, object]:
     """Describe the FFmpeg and system-output audio features available on this computer."""
     executable = _ffmpeg_executable()
-    encoders = sorted(available_video_encoders())
     audio_name = ""
     audio_error = ""
     try:
@@ -537,11 +473,11 @@ def media_capabilities() -> dict[str, object]:
 
         speaker = sc.default_speaker()
         audio_name = str(getattr(speaker, "name", "") or "Default output device")
-    except (ImportError, OSError, RuntimeError) as exc:
+    except Exception as exc:  # noqa: BLE001 - audio backends raise many types
         audio_error = str(exc)[:180]
     return {
         "ffmpeg": executable or "",
-        "hardware_encoders": encoders,
+        "hardware_encoders": sorted(available_video_encoders()),
         "audio_output": audio_name,
         "audio_error": audio_error,
     }

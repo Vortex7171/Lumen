@@ -1,6 +1,6 @@
 {
   "name": "lumen-desktop",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Lumen remote desktop client",
@@ -53,6 +53,10 @@
           "Lumen-Service",
           "Lumen-Service.exe"
         ]
+      },
+      {
+        "from": "../lumen/static",
+        "to": "viewer"
       }
     ],
     "win": {

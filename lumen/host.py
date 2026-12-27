@@ -8,9 +8,10 @@ import os
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -19,7 +20,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .config import HostConfig
-from .security import normalize_code, secure_equal, code_digest
+from .remote_input import InputController, read_clipboard, write_clipboard
+from .security import code_digest, normalize_code, secure_equal
 from .trust import DeviceTrustStore
 
 logger = logging.getLogger("lumen.host")
@@ -72,11 +74,13 @@ class HostRuntime:
     def __init__(self, config: HostConfig, trust_store: DeviceTrustStore | None = None) -> None:
         self.config = config
         self.peers: dict[str, Any] = {}
+        self.controllers: dict[str, InputController] = {}
         self.lock = asyncio.Lock()
         self.remote_task: asyncio.Task | None = None
         self.remote_ws: Any = None
         self.remote_send_lock = asyncio.Lock()
         self.started_at = time.time()
+        self.relay_state = "connecting" if config.relay_url else "off"
         self.local_code_digest = code_digest(config.access_code, b"lumen-local-v1")
         self.trust_store = trust_store or DeviceTrustStore()
 
@@ -100,7 +104,13 @@ class HostRuntime:
         async with self.lock:
             peers = list(self.peers.values())
             self.peers.clear()
+        for controller in self.controllers.values():
+            controller.close()
+        self.controllers.clear()
         for pc in peers:
+            for sender in pc.getSenders():
+                if sender.track:
+                    sender.track.stop()
             with suppress(Exception):
                 await pc.close()
 
@@ -118,7 +128,8 @@ class HostRuntime:
     ) -> None:
         try:
             from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender
-            from .capture import DesktopAudioTrack, create_video_track
+
+            from .capture import DesktopAudioTrack, StreamSettings, create_video_track
         except ImportError as exc:
             await send({"type": "error", "peer_id": peer_id, "message": f"Streaming engine unavailable: {exc}"})
             return
@@ -147,41 +158,29 @@ class HostRuntime:
         audio_track = None
         audio_error = ""
         try:
-            video_track = create_video_track(self.config.max_width, self.config.video_encoder)
-            if getattr(video_track, "hardware_encoder", None):
-                video_transceiver = pc.addTransceiver(video_track, direction="sendonly")
-                h264_codecs = [
-                    codec
-                    for codec in RTCRtpSender.getCapabilities("video").codecs
-                    if codec.mimeType.lower() == "video/h264"
-                ]
-                if not h264_codecs:
-                    raise RuntimeError(
-                        "The WebRTC client does not expose an H.264 decoder. "
-                        "Use Automatic or Software encoding instead."
-                    )
-                video_transceiver.setCodecPreferences(h264_codecs)
-            else:
-                pc.addTrack(video_track)
+            settings = StreamSettings(
+                max_width=self.config.max_width,
+                fps=self.config.fps,
+                bitrate_kbps=self.config.bitrate_kbps,
+            )
+            video_track = await asyncio.to_thread(
+                create_video_track, settings, self.config.video_encoder
+            )
+            video_transceiver = pc.addTransceiver(video_track, direction="sendonly")
+            h264_codecs = [
+                codec
+                for codec in RTCRtpSender.getCapabilities("video").codecs
+                if codec.mimeType.lower() == "video/h264"
+            ]
+            video_transceiver.setCodecPreferences(h264_codecs)
             if self.config.capture_audio:
                 try:
-                    audio_track = DesktopAudioTrack.create()
+                    audio_track = await asyncio.to_thread(DesktopAudioTrack.create)
                     pc.addTrack(audio_track)
                 except Exception as exc:
                     audio_error = str(exc)[:240]
                     logger.warning("System audio capture is unavailable: %s", audio_error)
-            channel = pc.createDataChannel("input", ordered=True)
-
-            @channel.on("message")
-            def on_input(message: str | bytes) -> None:
-                if not self.config.allow_input or not isinstance(message, str) or len(message) > 2048:
-                    return
-                try:
-                    payload = json.loads(message)
-                    if isinstance(payload, dict):
-                        asyncio.create_task(asyncio.to_thread(_apply_input, payload))
-                except Exception:
-                    logger.debug("Ignored invalid input event", exc_info=True)
+            self._open_control_channel(peer_id, pc, video_track)
 
             @pc.on("connectionstatechange")
             async def on_connection_state_change() -> None:
@@ -200,14 +199,87 @@ class HostRuntime:
                     "input_available": self.config.allow_input,
                     "audio_available": audio_track is not None,
                     "audio_error": audio_error,
-                    "video_encoder": getattr(video_track, "hardware_encoder", "software"),
+                    "video_encoder": video_track.encoder,
                 }
             )
         except Exception as exc:
             logger.exception("Could not create streaming offer")
+            if video_track:
+                video_track.stop()
             await self.drop_peer(peer_id)
             with suppress(Exception):
                 await send({"type": "error", "peer_id": peer_id, "message": f"Could not start screen capture: {str(exc)[:160]}"})
+
+    def _open_control_channel(self, peer_id: str, pc: Any, video_track: Any) -> None:
+        """Carry input, clipboard and live stream settings between viewer and host."""
+        from .capture import list_monitors
+
+        channel = pc.createDataChannel("input", ordered=True)
+        controller = InputController()
+        self.controllers[peer_id] = controller
+        try:
+            monitors = list_monitors()
+        except Exception:
+            logger.warning("Could not list displays", exc_info=True)
+            monitors = []
+
+        def send(payload: dict[str, Any]) -> None:
+            if channel.readyState == "open":
+                channel.send(json.dumps(payload))
+
+        def send_state() -> None:
+            current = video_track.settings
+            send({
+                "type": "state",
+                "monitors": monitors,
+                "monitor": current.monitor,
+                "max_width": current.max_width,
+                "fps": current.fps,
+                "bitrate_kbps": current.bitrate_kbps,
+                "limits": {"max_width": self.config.max_width, "fps": self.config.fps},
+                "encoder": video_track.encoder,
+                "allow_input": self.config.allow_input,
+            })
+
+        channel.on("open", send_state)
+
+        @channel.on("message")
+        async def on_message(message: str | bytes) -> None:
+            if not isinstance(message, str) or len(message) > 100_000:
+                return
+            try:
+                payload = json.loads(message)
+                event = payload.get("event")
+                if event == "hello":
+                    send_state()
+                elif event == "config":
+                    changes = {
+                        key: int(payload[key])
+                        for key in ("monitor", "max_width", "fps", "bitrate_kbps")
+                        if key in payload
+                    }
+                    for key, limit in (("max_width", self.config.max_width), ("fps", self.config.fps)):
+                        if key in changes:
+                            changes[key] = min(changes[key], limit)
+                    if "monitor" in changes and changes["monitor"] not in {m["id"] for m in monitors}:
+                        del changes["monitor"]
+                    video_track.configure(**changes)
+                    send_state()
+                elif not self.config.allow_input:
+                    return
+                elif event == "clipboard_set":
+                    await asyncio.to_thread(write_clipboard, str(payload.get("value", "")))
+                elif event == "clipboard_get":
+                    send({"type": "clipboard", "value": await asyncio.to_thread(read_clipboard)})
+                elif event == "release":
+                    controller.release_all()
+                else:
+                    current = next(
+                        (m for m in monitors if m["id"] == video_track.settings.monitor), None
+                    )
+                    controller.submit(payload, current)
+            except Exception:
+                logger.debug("Ignored invalid control message", exc_info=True)
 
     async def accept_answer(self, peer_id: str, sdp: str, sdp_type: str = "answer") -> None:
         async with self.lock:
@@ -221,7 +293,13 @@ class HostRuntime:
     async def drop_peer(self, peer_id: str) -> None:
         async with self.lock:
             pc = self.peers.pop(peer_id, None)
+            controller = self.controllers.pop(peer_id, None)
+        if controller:
+            controller.close()
         if pc is not None:
+            for sender in pc.getSenders():
+                if sender.track:
+                    sender.track.stop()
             with suppress(Exception):
                 await pc.close()
 
@@ -255,6 +333,7 @@ class HostRuntime:
                         raise RuntimeError(first.get("message", "Relay rejected registration"))
                     logger.info("Registered with relay as %s", self.config.host_id)
                     delay = 2.0
+                    self.relay_state = "online"
                     async for raw in ws:
                         if not isinstance(raw, str) or len(raw) > 256 * 1024:
                             continue
@@ -299,6 +378,7 @@ class HostRuntime:
                 raise
             except Exception as exc:
                 logger.warning("Relay connection lost: %s", exc)
+                self.relay_state = f"Cannot reach the relay: {str(exc)[:120]}"
             finally:
                 self.remote_ws = None
                 async with self.lock:
@@ -309,33 +389,12 @@ class HostRuntime:
             delay = min(30.0, delay * 1.8)
 
 
-def _apply_input(payload: dict[str, Any]) -> None:
-    """Apply a small allow-listed input protocol; only enabled by explicit host flag."""
-    try:
-        import pyautogui
+def add_asset_route(app: FastAPI, name: str, media_type: str) -> None:
+    """Serve viewer files at the root so the same relative links work from disk and over HTTP."""
 
-        event = payload.get("event")
-        if event == "move":
-            x = max(0, min(1, float(payload.get("x", 0))))
-            y = max(0, min(1, float(payload.get("y", 0))))
-            width, height = pyautogui.size()
-            pyautogui.moveTo(int(x * (width - 1)), int(y * (height - 1)), duration=0)
-        elif event == "click" and payload.get("button") in {"left", "right", "middle"}:
-            pyautogui.click(button=payload["button"])
-        elif event == "scroll":
-            pyautogui.scroll(max(-8, min(8, int(payload.get("delta", 0)))))
-        elif event == "key" and payload.get("key") in {
-            "enter", "escape", "tab", "backspace", "delete", "space", "up", "down", "left", "right",
-            "home", "end", "pageup", "pagedown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
-            "f9", "f10", "f11", "f12", "shift", "ctrl", "alt", "meta",
-        }:
-            pyautogui.press(payload["key"])
-        elif event == "text":
-            value = str(payload.get("value", ""))[:128]
-            if value.isprintable():
-                pyautogui.write(value, interval=0)
-    except Exception:
-        logger.debug("Remote input could not be applied on this desktop", exc_info=True)
+    @app.get(f"/{name}", include_in_schema=False)
+    async def asset():
+        return FileResponse(STATIC_DIR / name, media_type=media_type)
 
 
 def create_host_app(
@@ -355,6 +414,7 @@ def create_host_app(
     app.state.runtime = runtime
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+        app.mount("/fonts", StaticFiles(directory=STATIC_DIR / "fonts", check_dir=False), name="fonts")
 
     @app.get("/")
     async def index():
@@ -363,6 +423,9 @@ def create_host_app(
     @app.get("/manifest.webmanifest")
     async def manifest():
         return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    for asset, media in (("app.js", "text/javascript"), ("viewer.css", "text/css"), ("theme.css", "text/css")):
+        add_asset_route(app, asset, media)
 
     @app.get("/api/info")
     async def info():
@@ -432,7 +495,7 @@ def create_host_app(
                     break
         except WebSocketDisconnect:
             pass
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with suppress(Exception):
                 await websocket.close(code=1008)
         except Exception as exc:

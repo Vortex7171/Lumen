@@ -4,8 +4,10 @@ type RequestMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 type DeviceInput = {
   name: string;
-  address: string;
+  address?: string;
   host_id?: string;
+  relay?: string;
+  code?: string;
 };
 
 const lumenApi = {

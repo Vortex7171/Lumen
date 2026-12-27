@@ -1,11 +1,11 @@
 {
   "name": "Lumen",
   "short_name": "Lumen",
-  "description": "Local-first remote desktop streaming",
+  "description": "Remote desktop streaming",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0e14",
-  "theme_color": "#0b0e14",
+  "background_color": "#03060D",
+  "theme_color": "#03060D",
   "icons": [
     {"src": "/static/lumen-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
     {"src": "/static/lumen-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}

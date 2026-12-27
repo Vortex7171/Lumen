@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import RelayConfig
+from .host import add_asset_route
 from .ice import ice_server_payload
 from .security import (
     code_digest,
@@ -302,6 +303,9 @@ def create_relay_app(config: RelayConfig | None = None) -> FastAPI:
     app.state.runtime = runtime
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+        app.mount("/fonts", StaticFiles(directory=STATIC_DIR / "fonts", check_dir=False), name="fonts")
+    for asset, media in (("app.js", "text/javascript"), ("viewer.css", "text/css"), ("theme.css", "text/css")):
+        add_asset_route(app, asset, media)
 
     @app.get("/")
     async def index():
@@ -352,4 +356,13 @@ def create_relay_app(config: RelayConfig | None = None) -> FastAPI:
 def run_relay(host: str = "0.0.0.0", port: int = 8787) -> None:
     import uvicorn
 
-    uvicorn.run(create_relay_app(), host=host, port=port, log_level="info")
+    # Behind the bundled HTTPS proxy, trust its X-Forwarded-For so rate limits stay per user.
+    trust_proxy = os.getenv("TRUST_PROXY", "0") == "1"
+    uvicorn.run(
+        create_relay_app(),
+        host=host,
+        port=port,
+        log_level="info",
+        proxy_headers=trust_proxy,
+        forwarded_allow_ips="*" if trust_proxy else None,
+    )

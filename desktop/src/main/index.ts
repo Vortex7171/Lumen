@@ -14,7 +14,7 @@ let backendPort = 0;
 let backendToken = "";
 let backendReady: Promise<void> | null = null;
 
-type DeviceInput = { name: string; address: string; host_id?: string };
+type DeviceInput = { name: string; address?: string; host_id?: string; relay?: string; code?: string };
 
 function projectRoot(): string {
   return isDevelopment ? path.resolve(app.getAppPath(), "..") : app.getPath("userData");
@@ -131,33 +131,49 @@ async function requestBackend(method: string, endpoint: string, body?: unknown):
   return result;
 }
 
-async function openSession(device: DeviceInput): Promise<void> {
-  const address = String(device.address || "").trim();
-  const url = new URL(address);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-    throw new Error("The computer address must be a valid http:// or https:// URL.");
+function webAddress(value: unknown): string {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const url = new URL(text);
+  if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("Addresses must start with http:// or https://.");
   }
-  if (device.host_id) url.searchParams.set("host_id", device.host_id);
-  url.searchParams.set("embedded", "1");
+  return text;
+}
 
+// The viewer ships with the app, so it never depends on the version a relay happens to run.
+async function openSession(device: DeviceInput): Promise<void> {
+  const lan = webAddress(device.address);
+  const relay = lan ? "" : webAddress(device.relay);
+  if (!lan && !relay) throw new Error("No relay is set. Choose one in Settings, or add a LAN address.");
+
+  const viewer = isDevelopment
+    ? path.join(projectRoot(), "lumen", "static", "index.html")
+    : path.join(process.resourcesPath, "viewer", "index.html");
   const session = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 960, minHeight: 620,
-    backgroundColor: "#080b12",
+    width: 1440, height: 900, minWidth: 720, minHeight: 480,
+    backgroundColor: "#03060D",
     title: "Lumen · " + (device.name || "Remote session"),
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true }
   });
-  session.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (target.startsWith("https://")) void shell.openExternal(target);
-    return { action: "deny" };
+  session.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  session.webContents.on("will-navigate", (event) => event.preventDefault());
+  await session.loadFile(viewer, {
+    query: {
+      name: String(device.name || ""),
+      host_id: String(device.host_id || ""),
+      lan,
+      relay,
+      code: String(device.code || "")
+    }
   });
-  await session.loadURL(url.toString());
 }
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1440, height: 920, minWidth: 1080, minHeight: 700,
-    show: false, backgroundColor: "#0a0d14", title: "Lumen",
+    width: 1180, height: 780, minWidth: 900, minHeight: 620,
+    show: false, backgroundColor: "#03060D", title: "Lumen",
     autoHideMenuBar: true,
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
@@ -192,7 +208,7 @@ ipcMain.handle("lumen:api", async (_event, input: { method: string; endpoint: st
 });
 
 ipcMain.handle("lumen:open-session", async (_event, device: DeviceInput) => {
-  if (!device || typeof device.name !== "string" || typeof device.address !== "string") {
+  if (!device || typeof device.name !== "string" || typeof (device.address ?? "") !== "string") {
     throw new Error("Invalid computer details.");
   }
   await openSession(device);

@@ -9,6 +9,13 @@ from pathlib import Path
 APP_NAME = "Lumen"
 DEFAULT_HOST_PORT = 47821
 DEFAULT_RELAY_PATH = "/v1/signal"
+# The free shared relay every install uses by default. Put your VPS address here before
+# building a release, e.g. "https://relay.example.com".
+OFFICIAL_RELAY_URL = ""
+
+
+def official_relay_url() -> str:
+    return os.getenv("LUMEN_OFFICIAL_RELAY_URL", OFFICIAL_RELAY_URL).strip().rstrip("/")
 
 
 def user_config_dir() -> Path:
@@ -101,6 +108,8 @@ class HostConfig:
     max_width: int = 1920
     capture_audio: bool = False
     video_encoder: str = "auto"
+    fps: int = 60
+    bitrate_kbps: int = 15000
 
     @classmethod
     def from_env(cls, **overrides: object) -> HostConfig:
@@ -110,11 +119,13 @@ class HostConfig:
             "name": os.getenv("LUMEN_NAME", machine_name()),
             "host_id": os.getenv("LUMEN_HOST_ID", persisted_host_id()),
             "access_code": persisted_access_code(),
-            "relay_url": os.getenv("LUMEN_RELAY_URL") or None,
+            "relay_url": os.getenv("LUMEN_RELAY_URL") or official_relay_url() or None,
             "allow_input": os.getenv("LUMEN_ALLOW_INPUT", "0").lower() in {"1", "true", "yes"},
             "max_width": int(os.getenv("LUMEN_MAX_WIDTH", "1920")),
             "capture_audio": os.getenv("LUMEN_CAPTURE_AUDIO", "0").lower() in {"1", "true", "yes"},
             "video_encoder": os.getenv("LUMEN_VIDEO_ENCODER", "auto").strip().lower(),
+            "fps": int(os.getenv("LUMEN_FPS", "60")),
+            "bitrate_kbps": int(os.getenv("LUMEN_BITRATE_KBPS", "15000")),
         }
         values.update(overrides)
         return cls(**values)  # type: ignore[arg-type]
@@ -155,6 +166,9 @@ class RelayConfig:
                 f"turn:{turn_host}:{turn_port}?transport=tcp",
             )
         turn_secret = os.getenv("TURN_SHARED_SECRET") or None
+        if turn_host:
+            # coturn answers STUN too, so hole punching can run entirely on your own server.
+            stun = (f"stun:{turn_host}:{turn_port}", *stun)
         external_turn_username = os.getenv("TURN_USERNAME") or None
         external_turn_credential = os.getenv("TURN_CREDENTIAL") or None
         has_turn_auth = bool(turn_secret or (external_turn_username and external_turn_credential))

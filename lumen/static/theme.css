@@ -1,0 +1,51 @@
+/* Lumen design tokens, shared by the desktop app and the session viewer. */
+@font-face { font-family: "Manrope"; src: url("fonts/manrope.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Sora"; src: url("fonts/sora.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+
+:root {
+  color-scheme: dark;
+  --ink: #03060d;
+  --deep: #011c26;
+  --teal: #014040;
+  --sage: #9bbfb5;
+  --paper: #f2f2f2;
+
+  --line: rgba(155, 191, 181, 0.14);
+  --line-strong: rgba(155, 191, 181, 0.3);
+  --muted: rgba(242, 242, 242, 0.62);
+  --danger: #e58c80;
+  --warn: #dcbf80;
+
+  --font-ui: "Manrope", system-ui, sans-serif;
+  --font-display: "Sora", "Manrope", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--ink); color: var(--paper); font: 14px/1.5 var(--font-ui); }
+h1, h2, h3 { margin: 0; font-family: var(--font-display); font-weight: 600; letter-spacing: -0.01em; }
+p { margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--sage); outline-offset: 2px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line-strong);
+  background: transparent; font-weight: 650; font-size: 13px; cursor: pointer;
+}
+.btn:hover { background: var(--teal); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-primary { background: var(--sage); border-color: var(--sage); color: var(--ink); }
+.btn-primary:hover { background: var(--paper); border-color: var(--paper); }
+.btn-danger { color: var(--danger); border-color: rgba(229, 140, 128, 0.4); }
+.btn-danger:hover { background: rgba(229, 140, 128, 0.12); }
+
+input[type="text"], input[type="url"], input[type="number"], select {
+  width: 100%; min-height: 38px; padding: 0 11px; background: var(--ink);
+  border: 1px solid var(--line-strong); border-radius: 8px;
+}
+input::placeholder { color: rgba(242, 242, 242, 0.35); }
+input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color: var(--sage); }
