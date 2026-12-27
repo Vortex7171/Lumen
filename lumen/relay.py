@@ -286,10 +286,10 @@ class RelayRuntime:
                     break
         except WebSocketDisconnect:
             pass
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with suppress(Exception):
                 await websocket.close(code=1008)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - keep malformed peer traffic from terminating the relay
             logger.info("Client websocket ended: %s", exc)
         finally:
             if entry:
