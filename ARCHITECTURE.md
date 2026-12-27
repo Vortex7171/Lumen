@@ -9,8 +9,8 @@
 ## Connection paths
 
 1. Local: the viewer opens the host's LAN URL and negotiates a WebRTC peer connection directly. No cloud account, signalling service or relay is required.
-2. Internet relayed: host and viewer connect outbound to the rendezvous service. The service brokers SDP/candidate messages and supplies short-lived TURN credentials. With forced-relay enabled, the viewer uses relay-only ICE candidates and TURN forwards the encrypted media packets.
-3. Direct internet: optional `FORCE_MEDIA_RELAY=0` mode allows ICE to choose a direct peer-to-peer path and uses TURN only when required.
+2. Direct internet: host and viewer connect outbound to the rendezvous service. ICE gathers direct candidates and attempts a peer-to-peer route first; short-lived TURN credentials are available as a fallback when direct connectivity cannot be established.
+3. Forced relay: setting `FORCE_MEDIA_RELAY=1` pins the viewer to relay candidates so TURN forwards the encrypted media packets. WebRTC DTLS-SRTP remains in place.
 
 ## Trust boundaries
 
