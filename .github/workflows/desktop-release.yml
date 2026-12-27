@@ -32,7 +32,7 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.3.2"
+        default: "0.4.0"
 
 permissions:
   contents: write
@@ -135,11 +135,15 @@ jobs:
           npm run typecheck
           npm run dist:linux
       - name: Package standalone relay
-        run: tar -czf Lumen-relay-linux-x86_64.tar.gz -C dist Lumen-Relay
+        run: |
+          chmod +x deploy/install-relay.sh
+          tar -czf Lumen-relay-linux-x86_64.tar.gz -C dist Lumen-Relay -C ../deploy install-relay.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Lumen-linux
-          path: desktop/release/*.tar.gz
+          path: |
+            desktop/release/*.tar.gz
+            desktop/release/*.deb
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -208,11 +212,14 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish Lumen 0.3.2
+    name: Publish Lumen
     if: github.event_name != 'pull_request'
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: notes
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -224,7 +231,7 @@ jobs:
           if [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.3.2"
+            TAG="v0.4.0"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
@@ -232,6 +239,7 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: Lumen ${{ steps.tag.outputs.tag }}
+          body_path: notes/RELEASE_NOTES.md
           generate_release_notes: true
           prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
           files: release-assets/*

@@ -114,6 +114,7 @@ export default function App() {
             {icon}{label}
           </button>
         ))}
+        <div className="version">Version {__APP_VERSION__}</div>
         <div className="rail-status">
           <span className={"dot " + (host?.running ? "online" : "")} />
           {host?.running ? (host.viewers ? "Someone is connected" : "Ready for connections") : "Hosting is off"}
@@ -328,6 +329,7 @@ function ThisComputer(props: {
               <button className="btn" disabled={props.busy} title="Paired devices stay paired" onClick={() => void update(() => api<HostStatus>("POST", "host/new-code"), "New pairing code created.")}>New code</button>
             </div>
           </div>
+          <div className="actions invite"><button className="btn btn-primary" onClick={() => void copy(`Lumen Host ID: ${host.host_id}\nPairing code: ${host.pairing_code}`, "Connection details")}><Copy size={14} />Copy both</button></div>
           <p className="status-line"><i className={"dot " + (host.relay_state === "online" ? "online" : "")} />{relayText}</p>
 
           <h2>LAN addresses</h2>

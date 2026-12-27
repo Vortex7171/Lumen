@@ -14,6 +14,7 @@ import platform
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -90,6 +91,18 @@ def output_size(width: int, height: int, max_width: int) -> tuple[int, int]:
     return max(2, width - width % 2), max(2, height - height % 2)
 
 
+def _child_env() -> dict[str, str] | None:
+    """PyInstaller points LD_LIBRARY_PATH at its own libraries; undo that for FFmpeg."""
+    if not getattr(sys, "frozen", False) or os.name == "nt":
+        return None
+    env = dict(os.environ)
+    original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    env.pop("LD_LIBRARY_PATH", None)
+    if original:
+        env["LD_LIBRARY_PATH"] = original
+    return env
+
+
 def _ffmpeg_executable() -> str | None:
     system_ffmpeg = shutil.which("ffmpeg")
     if system_ffmpeg:
@@ -114,6 +127,7 @@ def _compiled_encoders(executable: str) -> set[str]:
             timeout=8,
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return set()
@@ -194,6 +208,7 @@ def _probe_encoder(
             timeout=12,
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -276,6 +291,7 @@ class LiveVideoTrack(VideoStreamTrack):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=_child_env(),
         )
         threading.Thread(
             target=self._read_output, args=(self._process,), name="LumenEncoder", daemon=True

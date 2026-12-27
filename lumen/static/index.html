@@ -24,7 +24,8 @@
     <video id="video" autoplay playsinline muted></video>
     <div id="overlay-status" class="overlay-status" role="status"><div class="spinner"></div><strong id="status-text">Connecting</strong><button id="cancel-button" class="btn" type="button">Cancel</button></div>
     <div id="toast" class="toast" role="status" hidden></div>
-    <pre id="stats" class="stats" hidden></pre>
+    <div id="stats" class="stats" hidden></div>
+    <div id="cursor" class="cursor" hidden><svg viewBox="0 0 12 18" aria-hidden="true"><path d="M1 1v13l3.5-3 2.3 5.5 2.4-1-2.3-5.3H11z" fill="#F2F2F2" stroke="#03060D"/></svg></div>
 
     <button id="fab" class="fab" type="button" title="Lumen menu (Ctrl+Shift+L). Drag to move." aria-label="Lumen menu">
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 6h5v15h11v5H8z" fill="#F2F2F2"/><path d="M16 6h8v8z" fill="#9BBFB5"/></svg>
@@ -38,6 +39,11 @@
 
       <section>
         <h3>Display</h3>
+        <div class="segments" aria-label="Quality presets">
+          <button class="btn" type="button" data-preset="1280,60,8">Low latency</button>
+          <button class="btn" type="button" data-preset="1920,60,20">Balanced</button>
+          <button class="btn" type="button" data-preset="7680,60,50">Sharpest</button>
+        </div>
         <div id="monitors" class="segments"></div>
         <label>Resolution<select id="max-width">
           <option value="1280">720p</option><option value="1920">1080p</option>
@@ -71,12 +77,13 @@
 
       <section>
         <h3>Session</h3>
-        <label class="row"><input id="show-stats" type="checkbox"> Show performance stats</label>
+        <label class="row"><input id="show-stats" type="checkbox"> Performance bar at the top</label>
         <div class="grid">
           <button id="fullscreen" class="btn" type="button">Fullscreen</button>
+          <button id="screenshot" class="btn" type="button">Screenshot</button>
           <button id="disconnect" class="btn btn-danger" type="button">Disconnect</button>
         </div>
-        <p class="note">Ctrl+Shift+L opens this menu. Ctrl+Shift+M releases the mouse. Ctrl+Shift+F toggles fullscreen.</p>
+        <p class="note">Ctrl+Shift+L opens this menu. Ctrl+Shift+M releases the mouse. Ctrl+Shift+F toggles fullscreen. Ctrl+Shift+S shows the performance bar.</p>
       </section>
     </aside>
   </main>

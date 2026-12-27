@@ -75,6 +75,7 @@ class HostRuntime:
         self.config = config
         self.peers: dict[str, Any] = {}
         self.controllers: dict[str, InputController] = {}
+        self.cursor_tasks: dict[str, asyncio.Task] = {}
         self.lock = asyncio.Lock()
         self.remote_task: asyncio.Task | None = None
         self.remote_ws: Any = None
@@ -104,6 +105,9 @@ class HostRuntime:
         async with self.lock:
             peers = list(self.peers.values())
             self.peers.clear()
+        for task in self.cursor_tasks.values():
+            task.cancel()
+        self.cursor_tasks.clear()
         for controller in self.controllers.values():
             controller.close()
         self.controllers.clear()
@@ -241,7 +245,28 @@ class HostRuntime:
                 "allow_input": self.config.allow_input,
             })
 
-        channel.on("open", send_state)
+        async def follow_cursor() -> None:
+            last = None
+            while channel.readyState != "closed" and self.controllers.get(peer_id) is controller:
+                current = next(
+                    (m for m in monitors if m["id"] == video_track.settings.monitor), None
+                )
+                if current and channel.readyState == "open" and channel.bufferedAmount < 4096:
+                    try:
+                        position = await controller.cursor(current)
+                    except Exception:  # noqa: BLE001 - no pointer access on this desktop
+                        logger.debug("Cursor position unavailable", exc_info=True)
+                        return
+                    if position != last:
+                        send(position)
+                        last = position
+                await asyncio.sleep(1 / 30)
+
+        def on_open() -> None:
+            send_state()
+            self.cursor_tasks[peer_id] = asyncio.create_task(follow_cursor())
+
+        channel.on("open", on_open)
 
         @channel.on("message")
         async def on_message(message: str | bytes) -> None:
@@ -294,6 +319,9 @@ class HostRuntime:
         async with self.lock:
             pc = self.peers.pop(peer_id, None)
             controller = self.controllers.pop(peer_id, None)
+            task = self.cursor_tasks.pop(peer_id, None)
+        if task:
+            task.cancel()
         if controller:
             controller.close()
         if pc is not None:

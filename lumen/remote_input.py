@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -51,12 +52,34 @@ class InputController:
 
     def _gui(self):
         if self._backend is None:
+            # pyautogui's unused mouseinfo helper calls sys.exit() on Linux without tkinter,
+            # which packaged builds leave out. Marking it missing makes pyautogui skip it.
+            sys.modules.setdefault("mouseinfo", None)
             import pyautogui
 
             pyautogui.PAUSE = 0
             pyautogui.FAILSAFE = False
             self._backend = pyautogui
         return self._backend
+
+    def position(self) -> tuple[int, int]:
+        if sys.platform == "win32" and self._backend is None:
+            import ctypes
+            from ctypes import wintypes
+
+            point = wintypes.POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
+            return point.x, point.y
+        point = self._gui().position()
+        return int(point[0]), int(point[1])
+
+    async def cursor(self, monitor: dict[str, int]) -> dict[str, Any]:
+        """Pointer position as fractions of the streamed display (read on the input thread)."""
+        x, y = await asyncio.get_running_loop().run_in_executor(self._pool, self.position)
+        x = (x - monitor["left"]) / max(1, monitor["width"] - 1)
+        y = (y - monitor["top"]) / max(1, monitor["height"] - 1)
+        visible = 0 <= x <= 1 and 0 <= y <= 1
+        return {"type": "cursor", "x": round(x, 4), "y": round(y, 4), "visible": visible}
 
     def submit(self, payload: dict[str, Any], monitor: dict[str, int] | None) -> None:
         self._pool.submit(self.apply, payload, monitor)

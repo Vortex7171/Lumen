@@ -17,6 +17,8 @@
   let allowInput = false;
   let monitors = [];
   let wanted = false;
+  let remoteCursor = null;
+  let encoder = "";
   let pendingCode = query.get("code") || "";
 
   const store = {
@@ -60,6 +62,9 @@
     if (socket) { socket.onclose = socket.onerror = socket.onmessage = null; socket.close(); }
     pc?.close();
     socket = pc = channel = null;
+    remoteCursor = null;
+    $("cursor").hidden = true;
+    $("stats").replaceChildren();
     video.srcObject = null;
   }
 
@@ -193,7 +198,13 @@
       navigator.clipboard.writeText(message.value).then(() => toast("Copied their clipboard."), () => toast("Clipboard access was blocked."));
       return;
     }
+    if (message.type === "cursor") {
+      remoteCursor = message;
+      drawCursor();
+      return;
+    }
     if (message.type !== "state") return;
+    encoder = message.encoder;
     allowInput = message.allow_input;
     monitors = message.monitors;
     const box = $("monitors");
@@ -250,11 +261,23 @@
     updateControlUi();
   }
 
+  function renderStats(items) {
+    $("stats").replaceChildren(...items.map(([label, value, level]) => {
+      const item = document.createElement("span");
+      const figure = document.createElement("b");
+      figure.textContent = value;
+      if (level) figure.className = level;
+      item.append(label, figure);
+      return item;
+    }));
+  }
+
+  // Green until the first threshold, amber up to the second, red beyond.
+  const grade = (value, warn, bad) => (value >= bad ? "bad" : value >= warn ? "warn" : "");
+
   function startStats() {
     clearInterval(statsTimer);
-    let lastBytes = 0;
-    let lastFrames = 0;
-    let lastAt = performance.now();
+    let previous = null;
     statsTimer = setInterval(async () => {
       if (!pc) return;
       const report = [...(await pc.getStats()).values()];
@@ -262,26 +285,63 @@
       const pair = report.find((item) => item.type === "candidate-pair" && item.nominated && item.state === "succeeded");
       if (!inbound) return;
       const now = performance.now();
-      const seconds = (now - lastAt) / 1000;
+      const last = previous || { at: now - 1000, bytes: 0, frames: 0, lost: 0, received: 0, dropped: 0, decode: 0 };
+      previous = {
+        at: now, bytes: inbound.bytesReceived, frames: inbound.framesDecoded, lost: inbound.packetsLost || 0,
+        received: inbound.packetsReceived, dropped: inbound.framesDropped || 0, decode: inbound.totalDecodeTime || 0,
+      };
+      const seconds = (now - last.at) / 1000;
       const local = report.find((item) => item.id === pair?.localCandidateId);
       const remote = report.find((item) => item.id === pair?.remoteCandidateId);
       const route = [local, remote].some((item) => item?.candidateType === "relay") ? "Relayed"
         : remote?.address?.includes(":") ? "Direct (IPv6)" : "Direct";
-      $("route").textContent = route + (pair?.currentRoundTripTime != null ? ` · ${Math.round(pair.currentRoundTripTime * 1000)} ms` : "");
-      const lost = inbound.packetsLost || 0;
-      $("stats").textContent = [
-        `Video    ${inbound.frameWidth || "?"}×${inbound.frameHeight || "?"}`,
-        `FPS      ${Math.round((inbound.framesDecoded - lastFrames) / seconds)}`,
-        `Bitrate  ${((inbound.bytesReceived - lastBytes) * 8 / seconds / 1e6).toFixed(1)} Mbps`,
-        `Ping     ${pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) + " ms" : "?"}`,
-        `Decode   ${inbound.framesDecoded ? (inbound.totalDecodeTime / inbound.framesDecoded * 1000).toFixed(1) : "?"} ms`,
-        `Loss     ${(lost / Math.max(1, lost + inbound.packetsReceived) * 100).toFixed(2)}%`,
-        `Route    ${route}`,
-      ].join("\n");
-      lastBytes = inbound.bytesReceived;
-      lastFrames = inbound.framesDecoded;
-      lastAt = now;
+      const ping = pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null;
+      $("route").textContent = route + (ping != null ? ` · ${ping} ms` : "");
+
+      // Loss and drops are for the last second, so a past hiccup does not linger.
+      const lost = Math.max(0, previous.lost - last.lost);
+      const loss = lost / Math.max(1, lost + previous.received - last.received) * 100;
+      const frames = previous.frames - last.frames;
+      const dropped = Math.max(0, previous.dropped - last.dropped);
+      const jitter = (inbound.jitter || 0) * 1000;
+      renderStats([
+        ["Ping", ping != null ? ping + " ms" : "?", grade(ping, 60, 120)],
+        ["Loss", loss.toFixed(1) + "%", grade(loss, 0.5, 3)],
+        ["Dropped", String(dropped), grade(dropped, 1, 10)],
+        ["Jitter", jitter.toFixed(1) + " ms", grade(jitter, 10, 30)],
+        ["FPS", String(Math.round(frames / seconds))],
+        ["Bitrate", ((previous.bytes - last.bytes) * 8 / seconds / 1e6).toFixed(1) + " Mbps"],
+        ["Decode", frames ? ((previous.decode - last.decode) / frames * 1000).toFixed(1) + " ms" : "?"],
+        ["Video", `${inbound.frameWidth || "?"}×${inbound.frameHeight || "?"}`],
+        ["Encoder", encoder || "?"],
+        ["Route", route],
+      ]);
     }, 1000);
+  }
+
+  // Shown only when your own pointer is not already sitting on the remote one.
+  function drawCursor() {
+    const needed = remoteCursor?.visible && (!controlling() || document.pointerLockElement === video);
+    $("cursor").hidden = !needed;
+    if (!needed) return;
+    const { box, width, height, scale } = pictureBox();
+    $("cursor").style.left = box.left + (box.width - width * scale) / 2 + remoteCursor.x * width * scale + "px";
+    $("cursor").style.top = box.top + (box.height - height * scale) / 2 + remoteCursor.y * height * scale + "px";
+  }
+
+  function screenshot() {
+    if (!video.videoWidth) return toast("There is no picture yet.");
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    canvas.toBlob((blob) => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `lumen-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    });
   }
 
   function togglePanel(open = $("panel").hidden) {
@@ -299,12 +359,17 @@
   }
 
   // Position inside the picture itself, ignoring letterbox bars.
-  function picturePoint(event) {
+  function pictureBox() {
     const box = video.getBoundingClientRect();
     const width = video.videoWidth || box.width;
     const height = video.videoHeight || box.height;
     const fit = $("fit").value;
     const scale = fit === "none" ? 1 : Math[fit === "cover" ? "max" : "min"](box.width / width, box.height / height);
+    return { box, width, height, scale };
+  }
+
+  function picturePoint(event) {
+    const { box, width, height, scale } = pictureBox();
     const x = (event.clientX - box.left - (box.width - width * scale) / 2) / (width * scale);
     const y = (event.clientY - box.top - (box.height - height * scale) / 2) / (height * scale);
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
@@ -366,13 +431,14 @@
 
   function onKey(event, down) {
     if (stream.hidden) return;
-    if (event.ctrlKey && event.shiftKey && ["KeyL", "KeyM", "KeyF"].includes(event.code)) {
+    if (event.ctrlKey && event.shiftKey && ["KeyL", "KeyM", "KeyF", "KeyS"].includes(event.code)) {
       event.preventDefault();
       if (!down || event.repeat) return;
       send({ event: "release" });
       if (event.code === "KeyL") togglePanel();
       if (event.code === "KeyM" && document.pointerLockElement) document.exitPointerLock();
       if (event.code === "KeyF") toggleFullscreen();
+      if (event.code === "KeyS") $("show-stats").click();
       return;
     }
     if (!controlling()) return;
@@ -400,6 +466,20 @@
   fab.addEventListener("pointerup", () => { if (drag && !drag.moved) togglePanel(); drag = null; });
   fab.addEventListener("click", (event) => { if (event.detail === 0) togglePanel(); });
 
+  $("screenshot").onclick = screenshot;
+  document.addEventListener("pointerlockchange", drawCursor);
+  window.addEventListener("resize", drawCursor);
+  document.querySelectorAll("[data-preset]").forEach((button) => {
+    button.onclick = () => {
+      const [width, fps, bitrate] = button.dataset.preset.split(",");
+      for (const [id, value] of [["max-width", width], ["fps", fps], ["bitrate", bitrate]]) {
+        $(id).value = value;
+        $(id).dispatchEvent(new Event("change"));
+      }
+      applyView();
+      toast(button.textContent + " preset applied.");
+    };
+  });
   $("panel-close").onclick = () => togglePanel(false);
   $("fullscreen").onclick = () => toggleFullscreen();
   $("disconnect").onclick = () => { send({ event: "release" }); showConnect(); };

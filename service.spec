@@ -15,6 +15,9 @@ for package in (
     "websockets",
     "soundcard",
     "imageio_ffmpeg",
+    "pyautogui",
+    "pyperclip",
+    "Xlib",
     "cryptography",
 ):
     try:
