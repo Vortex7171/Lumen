@@ -157,15 +157,36 @@
         const mbps = lastStatsAt ? ((bytes - lastBytes) * 8 / Math.max(1, now - lastStatsAt) / 1000).toFixed(1) : '—';
         lastStatsAt = now;
         lastBytes = bytes;
-        const fps = inbound?.framesPerSecond ? `${Math.round(inbound.framesPerSecond)} fps` : '— fps';
-        const rtt = pair?.currentRoundTripTime ? `${Math.round(pair.currentRoundTripTime * 1000)} ms` : '— ms';
+        const fps = Number.isFinite(inbound?.framesPerSecond) ? `${Math.round(inbound.framesPerSecond)} fps` : '—';
+        const rtt = Number.isFinite(pair?.currentRoundTripTime) ? `${Math.round(pair.currentRoundTripTime * 1000)} ms` : '—';
+        const jitter = Number.isFinite(inbound?.jitter) ? `${(inbound.jitter * 1000).toFixed(1)} ms` : '—';
+        const packetTotal = (inbound?.packetsReceived || 0) + (inbound?.packetsLost || 0);
+        const packetLoss = packetTotal > 0
+          ? `${((inbound.packetsLost || 0) / packetTotal * 100).toFixed(2)}%`
+          : '—';
+        const decodeTime = inbound?.framesDecoded > 0 && Number.isFinite(inbound?.totalDecodeTime)
+          ? `${(inbound.totalDecodeTime / inbound.framesDecoded * 1000).toFixed(1)} ms`
+          : '—';
+        const resolution = inbound?.frameWidth && inbound?.frameHeight
+          ? `${inbound.frameWidth} × ${inbound.frameHeight}`
+          : '—';
         const localCandidate = pair ? candidates.get(pair.localCandidateId) : null;
         const remoteCandidate = pair ? candidates.get(pair.remoteCandidateId) : null;
         const viaTurn = localCandidate?.candidateType === 'relay' || remoteCandidate?.candidateType === 'relay';
         if (!localHost && pc.connectionState === 'connected') {
           $('stream-route').textContent = routeLabel(viaTurn ? 'Relayed through TURN' : 'Direct WebRTC path');
         }
-        $('stats-panel').innerHTML = `${fps}<br>${mbps} Mbps<br>${rtt} RTT<br>${viaTurn ? 'TURN relay' : 'Direct path'}<br>${pc.connectionState}`;
+        $('stats-panel').textContent = [
+          `FPS       ${fps}`,
+          `Bitrate   ${mbps} Mbps`,
+          `RTT       ${rtt}`,
+          `Jitter    ${jitter}`,
+          `Loss      ${packetLoss}`,
+          `Decode    ${decodeTime}`,
+          `Video     ${resolution}`,
+          `Route     ${viaTurn ? 'TURN relay' : 'Direct'}`,
+          `State     ${pc.connectionState}`,
+        ].join('\\n');
       } catch (_) {}
     }, 1000);
   }
