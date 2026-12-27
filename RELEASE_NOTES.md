@@ -7,8 +7,6 @@
 - Replace the decorative overview illustration and placeholder connection claims with a simpler device-first overview and accurate relay configuration status.
 - Keep the UI audio default consistent with the backend and show a clear startup error when the local service cannot launch.
 
-## Fixed
-
 - Generate a multi-resolution Windows icon from the 512×512 app artwork, correcting the Windows package failure.
 - Validate device and relay URLs more strictly and report corrupted device-library data clearly.
 - Keep system-audio capture disabled by default consistently across first launch and API validation.
