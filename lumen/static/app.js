@@ -33,6 +33,8 @@
   let lastPointerSend = 0;
   let localHostId = "";
   const query = new URLSearchParams(window.location.search);
+  const embedded = query.get('embed') === '1';
+  if (embedded) document.body.classList.add('lumen-embed');
   const initialHostId = query.get("host_id");
   if (initialHostId) hostInput.value = initialHostId;
   const deviceId = (() => {
@@ -75,7 +77,10 @@
   }).catch(() => setService('', 'Ready to connect'));
 
   fetch('/api/info', { cache: 'no-store' }).then(async (response) => {
-    if (!response.ok) return;
+    if (!response.ok) {
+      if (embedded && window.parent !== window) window.parent.postMessage({ type: 'lumen-ready' }, '*');
+      return;
+    }
     const info = await response.json();
     localHost = true;
     localHostId = info.host_id || "";
@@ -86,7 +91,12 @@
     directButton.textContent = 'Connect directly to this computer';
     setService('online', 'Local host ready');
     updatePairingUi();
-  }).catch(() => { localHost = false; updatePairingUi(); });
+    if (embedded && window.parent !== window) window.parent.postMessage({ type: 'lumen-ready' }, '*');
+  }).catch(() => {
+    localHost = false;
+    updatePairingUi();
+    if (embedded && window.parent !== window) window.parent.postMessage({ type: 'lumen-ready' }, '*');
+  });
   updatePairingUi();
 
   function showError(message) {
@@ -99,6 +109,7 @@
     streamError.classList.remove('hidden');
     placeholder.classList.add('hidden');
     status.textContent = 'Connection failed';
+    if (embedded && window.parent !== window) window.parent.postMessage({ type: 'lumen-error', message: streamError.textContent }, '*');
   }
 
   function stopStats() {
@@ -137,6 +148,7 @@
     controlToggle.checked = false;
     $('stats-panel').classList.add('hidden');
     streamError.classList.add('hidden');
+    if (embedded && !preserveRetry && window.parent !== window) window.parent.postMessage({ type: 'lumen-disconnected' }, '*');
   }
 
   function sendInput(payload) {
@@ -271,6 +283,7 @@
         const connectionState = pc?.connectionState || 'closed';
         status.textContent = connectionState === 'connected' ? 'Streaming' : `Connection ${connectionState}`;
         if (connectionState === 'connected') {
+          if (embedded && window.parent !== window) window.parent.postMessage({ type: 'lumen-connected' }, '*');
           reconnectAttempts = 0;
           $('stream-route').textContent = routeLabel(forceMediaRelay ? 'Relayed through TURN' : 'WebRTC path connected');
         } else if (connectionState === 'failed') {

@@ -1,26 +1,21 @@
-# Lumen 0.3.0
+# Lumen 0.4.0
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
 Lumen is designed to feel simple: save your computers once, connect directly over your LAN, and use your self-hosted rendezvous plus TURN media-relay stack for internet connections.
 
-## What's new in 0.3.0
+## What's new in 0.4.0
 
-- Native desktop shell with a saved-computer library, connection screen and host settings.
-- Embedded WebRTC viewer using Qt WebEngine.
-- Optional host mode in Settings. The same desktop app can be a client, a host, or both.
-- Account-free pairing: enter the pairing code shown by the host once. Lumen issues a unique token for that device; the host can view and revoke paired devices.
-- Direct local-network WebRTC sessions that do not need a relay.
-- Internet sessions that can force media through a TURN relay deployed alongside the rendezvous service. TURN forwards the encrypted WebRTC media packets.
-- Hardware H.264 encoding options for NVIDIA NVENC, Intel Quick Sync, AMD AMF, Linux VAAPI and Apple VideoToolbox, with automatic probing and software fallback.
-- Optional system-output audio streaming, with viewer mute and volume controls.
-- A Media Check in Settings that reports detected FFmpeg hardware encoders and the default audio output device.
-- Standalone Windows and Linux rendezvous executables, plus a Docker deployment that includes coturn for media relay.
-- Windows, Linux, macOS Apple Silicon and macOS Intel desktop build jobs.
+- A complete Electron + React + TypeScript desktop application with a new device library, overview, connection flow, host controls and preferences.
+- A secure Electron main/preload boundary. The renderer does not receive Node.js access or the local backend secret.
+- A separately packaged Python control backend for device storage, configuration, host lifecycle, pairing and local service management.
+- The existing WebRTC viewer is integrated into the desktop session window, retaining pairing tokens, direct LAN sessions, TURN fallback, audio controls, remote input permissions and connection statistics.
+- Dedicated Electron packaging for Windows, Linux and macOS, with the Python backend shipped as a private sidecar.
+- The existing Python/aiortc + FFmpeg streaming engine is retained for this migration so the new shell does not regress working connections.
 
-This is an early release, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture still need real-device testing across drivers and operating systems.
+The 0.4.0 desktop UI is a major application-shell rewrite. Streaming remains an early cross-platform implementation and is not yet feature-equivalent to Parsec or Moonlight. The native C++ media engine is a planned next stage, not part of this release.
 
-## Included in 0.3.0
+## Existing connectivity and host features
 
 - A Home overview, clearer navigation, persisted host preferences and saved-device summaries.
 - Original Lumen SVG, PNG and Windows ICO branding, plus a Linux desktop-entry installer.
@@ -30,40 +25,29 @@ This is an early release, not yet a feature-equivalent replacement for Parsec or
 - A one-retry recovery attempt after a failed WebRTC session.
 - A self-hosted signalling and coturn deployment with generated secrets, health reporting and VPS setup instructions.
 
-The release keeps the existing Python/PySide6, Qt WebEngine and aiortc/WebRTC architecture. It is an early release rather than a feature-equivalent replacement for Moonlight or Parsec. Microphone passthrough, adaptive bitrate control, virtual displays, multiple concurrent viewers, AV1/HDR and a custom QUIC transport are not included in this release.
+The desktop shell is Electron + React + TypeScript. The local control plane is Python. The current streaming implementation still uses aiortc/WebRTC and FFmpeg-backed H.264 capture; a native C++ streaming engine has not been implemented yet. Microphone passthrough, adaptive bitrate control, virtual displays, multiple concurrent viewers, AV1/HDR and a custom transport are not included.
 ## Downloads
 
-Open [Lumen Releases](https://github.com/Vortex7171/Lumen/releases).
+Open [Lumen Releases](https://github.com/Vortex7171/Lumen/releases) and choose the package for your operating system:
 
-| Download | Platform |
+| Download pattern | Platform |
 |---|---|
-| `Lumen-windows-x86_64.zip` | Windows desktop app |
-| `Lumen-linux-x86_64.tar.gz` | Linux desktop app |
-| `Lumen-macos-arm64.zip` | Apple Silicon Mac app |
-| `Lumen-macos-x86_64.zip` | Intel Mac app |
-| `Lumen-relay-windows-x86_64.zip` | Standalone Windows signalling relay |
-| `Lumen-relay-linux-x86_64.tar.gz` | Standalone Linux signalling relay |
+| `Lumen-0.4.0-win-x64.zip` | Windows x64 |
+| `Lumen-0.4.0-linux-x64.tar.gz` | Linux x64 |
+| `Lumen-0.4.0-mac-arm64.zip` | Apple Silicon macOS |
 
-The first macOS packages are unsigned development previews. The macOS app requires Screen Recording permission when hosting.
+The macOS build is an unsigned development build unless a signing certificate is configured for the release workflow.
 
 ## First run
 
 ### Windows
-
-Extract `Lumen-windows-x86_64.zip` and launch `Lumen.exe`.
+Extract the Windows ZIP and launch `Lumen.exe`.
 
 ### Linux
-
-Extract the archive and launch:
-
-```bash
-tar -xzf Lumen-linux-x86_64.tar.gz
-./Lumen
-```
+Extract the archive and launch the `Lumen` executable from the extracted folder.
 
 ### macOS
-
-Extract the matching Mac archive and open `Lumen.app`. Grant Screen Recording permission when macOS asks, if you intend to host.
+Extract the ZIP and open `Lumen.app`. Grant Screen Recording permission when macOS asks if you intend to host.
 
 ## Add and connect to a computer
 
@@ -116,24 +100,23 @@ curl https://your-relay-hostname/api/health
 
 The health response reports whether TURN credentials are configured and whether the relay is direct-first or TURN-only. It does not expose secrets.
 
-## Source build
+## Development build
 
-Python 3.11 or newer:
+Requirements: Python 3.11+, Node.js 22.12+ and npm.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\Activate.ps1
+source .venv/bin/activate  # Windows: .venv\\Scripts\\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e '.[input,test,build,desktop]'
-python run_desktop.py
+cd desktop-app
+npm install
+npm run dev
 ```
 
-Build on the target OS:
+Create the production renderer and Electron main-process build with `npm run build`. The release workflow first packages `electron_backend.spec` with PyInstaller, then includes that backend sidecar in the Electron app archive.
 
-```bash
-pyinstaller --clean --noconfirm desktop.spec
-pyinstaller --clean --noconfirm relay.spec
-```
+The older PySide6 window is retained only as a legacy development entry point. Install the `legacy-ui` extra to run `python run_desktop.py`.
 
 ## Current limitations
 
@@ -143,7 +126,7 @@ pyinstaller --clean --noconfirm relay.spec
 - Automatic LAN discovery and UPnP are not implemented.
 - UDP hole punching is attempted through WebRTC ICE. Symmetric NAT and restrictive firewalls can prevent direct connectivity, in which case the configured TURN relay is required. A STUN server alone cannot relay media.
 - Adaptive bitrate, microphone passthrough and multiple concurrent viewers are not implemented yet.
-- The desktop app embeds the current WebRTC viewer in Qt WebEngine; the transport and viewer are not yet a fully native GPU-rendered client.
+- The Electron app currently embeds the existing WebRTC viewer for streaming; it is not yet a fully native C++ GPU-rendered client.
 - macOS packages are unsigned previews and require Screen Recording permission for hosting.
 - Direct LAN pairing currently uses local WebSocket signalling. Use it only on a network you trust. For internet use, configure HTTPS/WSS on your own VPS relay.
 
@@ -151,7 +134,7 @@ pyinstaller --clean --noconfirm relay.spec
 
 - WebRTC media uses DTLS-SRTP encryption.
 - New devices must present the host pairing code once. The host stores only a keyed digest of each device token, not the token itself.
-- Device tokens are stored in the desktop app's persistent WebEngine profile and can be revoked by the host.
+- Device tokens are stored in the desktop app's persistent embedded Chromium profile and can be revoked by the host.
 - Remote keyboard and mouse input is off by default and requires explicit host opt-in.
 - Internet signalling should always use HTTPS/WSS. Do not expose the development relay directly to the public internet without TLS, rate limiting, monitoring and a security review.
 

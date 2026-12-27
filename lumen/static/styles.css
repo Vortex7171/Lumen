@@ -7,3 +7,14 @@
 @media(max-width:850px){.stream-actions{gap:6px;flex-wrap:wrap;justify-content:flex-end}.volume-control input{width:60px}}
 
 .audio-button{width:auto;padding:0 10px;font-size:10px;font-weight:650}
+
+
+/* Electron embed mode: the React desktop owns navigation and connection setup. */
+body.lumen-embed{min-width:0;min-height:100vh;background:#070a10}
+body.lumen-embed .app-shell{max-width:none;min-height:100vh;padding:0}
+body.lumen-embed .topbar,body.lumen-embed .footer,body.lumen-embed .home-view{display:none!important}
+body.lumen-embed main{flex:1;display:flex;min-height:100vh}
+body.lumen-embed .stream-view{width:100%;min-height:100vh;display:flex;flex-direction:column;padding:15px 18px 10px}
+body.lumen-embed .stream-toolbar{height:44px;flex:0 0 44px;margin:0 0 10px}
+body.lumen-embed .video-stage{flex:1;min-height:0;aspect-ratio:auto;border-radius:10px}
+body.lumen-embed .stream-footer{flex:0 0 27px;padding:8px 2px}

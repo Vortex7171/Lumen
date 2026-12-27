@@ -1,0 +1,128 @@
+name: Lumen Electron desktop releases
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop-app/**"
+      - "lumen/**"
+      - "run_electron_backend.py"
+      - "electron_backend.spec"
+      - "pyproject.toml"
+      - "tests/**"
+      - "README.md"
+      - "RELEASE_NOTES.md"
+      - ".github/workflows/electron-release.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop-app/**"
+      - "lumen/**"
+      - "run_electron_backend.py"
+      - "electron_backend.spec"
+      - "pyproject.toml"
+      - "tests/**"
+      - "README.md"
+      - "RELEASE_NOTES.md"
+      - ".github/workflows/electron-release.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the v prefix
+        required: false
+        default: "0.4.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lumen-electron-release-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            target: --win zip
+          - os: ubuntu-latest
+            platform: linux-x64
+            target: --linux tar.gz
+          - os: macos-14
+            platform: macos-arm64
+            target: --mac zip
+          - os: macos-15-intel
+            platform: macos-x64
+            target: --mac zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[input,test,build,desktop]"
+      - name: Run backend tests and static checks
+        run: |
+          python -m compileall -q lumen run_electron_backend.py
+          pytest -q
+          node --check lumen/static/app.js
+      - name: Build standalone Python control backend
+        run: |
+          pyinstaller --clean --noconfirm electron_backend.spec \
+            --distpath dist/electron-backend --workpath build/electron-backend
+          mkdir -p desktop-app/backend-dist
+          cp -R dist/electron-backend/lumen-backend desktop-app/backend-dist/lumen-backend
+      - name: Install and build Electron application
+        working-directory: desktop-app
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - name: Package desktop application
+        working-directory: desktop-app
+        shell: bash
+        run: npx electron-builder ${{ matrix.target }} --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumen-electron-${{ matrix.platform }}
+          path: desktop-app/release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Lumen 0.4.0 desktop release
+    if: github.event_name != 'pull_request'
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Choose release tag
+        id: tag
+        shell: bash
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [[ -z "$VERSION" ]]; then VERSION="0.4.0"; fi
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Publish cross-platform desktop packages
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Lumen ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          prerelease: false
+          files: release-assets/*
+          fail_on_unmatched_files: true

@@ -1,92 +1,18 @@
-name: Lumen desktop and relay releases
+name: Legacy PySide desktop and relay builds (manual only)
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-    paths:
-      - "lumen/**"
-      - "run_desktop.py"
-      - "run_relay.py"
-      - "desktop.spec"
-      - "relay.spec"
-      - "pyproject.toml"
-      - "tests/**"
-      - "README.md"
-      - "RELEASE_NOTES.md"
-      - ".github/workflows/desktop-release.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "lumen/**"
-      - "run_desktop.py"
-      - "run_relay.py"
-      - "desktop.spec"
-      - "relay.spec"
-      - "pyproject.toml"
-      - "tests/**"
-      - "README.md"
-      - "RELEASE_NOTES.md"
-      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
     inputs:
       version:
-        description: Release version without the v prefix
+        description: Legacy release version without the v prefix
         required: false
         default: "0.3.0"
 
 permissions:
   contents: write
 
-concurrency:
-  group: lumen-desktop-release-${{ github.run_id }}
-  cancel-in-progress: false
-
 jobs:
-  build-windows:
-    name: Windows desktop and relay
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install desktop and build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install ".[input,test,build,desktop]"
-      - name: Run tests
-        run: |
-          python -m compileall -q lumen run_desktop.py run_relay.py
-          pytest -q
-      - name: Build desktop app and relay executable
-        run: |
-          pyinstaller --clean --noconfirm desktop.spec
-          pyinstaller --clean --noconfirm relay.spec
-      - name: Package Windows downloads
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force desktop-package, relay-package | Out-Null
-          Copy-Item dist/Lumen/* desktop-package/ -Recurse -Force
-          Copy-Item README.md, RELEASE_NOTES.md desktop-package/
-          Copy-Item dist/Lumen-Relay.exe relay-package/Lumen-Relay.exe
-          Copy-Item README.md, RELEASE_NOTES.md relay-package/
-          Compress-Archive -Path desktop-package/* -DestinationPath Lumen-windows-x86_64.zip -CompressionLevel Optimal
-          Compress-Archive -Path relay-package/* -DestinationPath Lumen-relay-windows-x86_64.zip -CompressionLevel Optimal
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Lumen-windows-x86_64
-          path: Lumen-windows-x86_64.zip
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Lumen-relay-windows-x86_64
-          path: Lumen-relay-windows-x86_64.zip
-          if-no-files-found: error
-
-  build-linux:
-    name: Linux desktop and relay
+  legacy-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,101 +20,28 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install desktop and build dependencies
+      - name: Install legacy GUI and build dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ".[input,test,build,desktop]"
-      - name: Run tests
+          python -m pip install ".[input,test,build,desktop,legacy-ui]"
+      - name: Run legacy tests
         run: |
           python -m compileall -q lumen run_desktop.py run_relay.py
           pytest -q
-      - name: Build desktop app and relay executable
+      - name: Build legacy PySide desktop and relay
         run: |
           pyinstaller --clean --noconfirm desktop.spec
           pyinstaller --clean --noconfirm relay.spec
-      - name: Package Linux downloads
+      - name: Package legacy Linux relay
         run: |
-          cp README.md RELEASE_NOTES.md dist/Lumen/
-          tar -czf Lumen-linux-x86_64.tar.gz -C dist/Lumen .
-          mkdir relay-package
+          mkdir -p relay-package
           cp dist/Lumen-Relay relay-package/Lumen-Relay
           cp README.md RELEASE_NOTES.md relay-package/
           tar -czf Lumen-relay-linux-x86_64.tar.gz -C relay-package .
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumen-linux-x86_64
-          path: Lumen-linux-x86_64.tar.gz
+          name: lumen-legacy-build
+          path: |
+            dist/Lumen
+            Lumen-relay-linux-x86_64.tar.gz
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Lumen-relay-linux-x86_64
-          path: Lumen-relay-linux-x86_64.tar.gz
-          if-no-files-found: error
-
-  build-macos:
-    name: macOS desktop (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install desktop and build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install ".[input,test,build,desktop]"
-      - name: Run tests
-        run: |
-          python -m compileall -q lumen run_desktop.py
-          pytest -q
-      - name: Build macOS app bundle
-        run: pyinstaller --clean --noconfirm desktop.spec
-      - name: Package macOS download
-        run: ditto -c -k --sequesterRsrc --keepParent dist/Lumen.app Lumen-macos-${{ matrix.arch }}.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Lumen-macos-${{ matrix.arch }}
-          path: Lumen-macos-${{ matrix.arch }}.zip
-          if-no-files-found: error
-
-  publish:
-    name: Publish Lumen desktop release
-    if: github.event_name != 'pull_request'
-    needs: [build-windows, build-linux, build-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - name: Select release tag
-        id: tag
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG="$GITHUB_REF_NAME"
-          elif [[ -n "${{ inputs.version }}" ]]; then
-            TAG="v${{ inputs.version }}"
-          else
-            TAG="v0.3.0"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: Lumen ${{ steps.tag.outputs.tag }}
-          generate_release_notes: true
-          prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
-          files: release-assets/*
-          fail_on_unmatched_files: true
