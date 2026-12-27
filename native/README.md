@@ -1,6 +1,6 @@
 # Native streaming engine roadmap
 
-The first Electron release keeps the existing Python/aiortc host and browser WebRTC viewer. This directory is reserved for the next streaming-engine milestone; it does not contain a fake native implementation and is not linked into the 0.3.1 binary.
+The first Electron release keeps the existing Python/aiortc host and browser WebRTC viewer. This directory is reserved for the next streaming-engine milestone; it does not contain a fake native implementation and is not linked into the 0.3.2 binary.
 
 ## Proposed native boundary
 
