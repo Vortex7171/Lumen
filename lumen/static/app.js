@@ -24,6 +24,9 @@
   let inputAvailable = false;
   let remoteStream = null;
   let forceMediaRelay = false;
+  let currentDirect = false;
+  let reconnectAttempts = 0;
+  let reconnectTimer = null;
   let statsTimer = null;
   let lastBytes = 0;
   let lastStatsAt = 0;
@@ -103,7 +106,10 @@
     statsTimer = null;
   }
 
-  async function disconnect() {
+  async function disconnect({ preserveRetry = false } = {}) {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    if (!preserveRetry) reconnectAttempts = 0;
     stopStats();
     try { socket?.send(JSON.stringify({ type: 'close' })); } catch (_) {}
     try { socket?.close(); } catch (_) {}
@@ -262,10 +268,24 @@
         if (event.channel.label === 'input') inputChannel = event.channel;
       };
       pc.onconnectionstatechange = () => {
-        status.textContent = pc?.connectionState === 'connected' ? 'Streaming' : `Connection ${pc?.connectionState || 'closed'}`;
-        if (pc?.connectionState === 'failed') showError(forceMediaRelay
-          ? 'The TURN media relay could not establish a path. Check that TURN ports and the external IP are configured.'
-          : 'The connection failed. Check the network and confirm that a TURN media relay is configured for internet access.');
+        const connectionState = pc?.connectionState || 'closed';
+        status.textContent = connectionState === 'connected' ? 'Streaming' : `Connection ${connectionState}`;
+        if (connectionState === 'connected') {
+          reconnectAttempts = 0;
+          $('stream-route').textContent = routeLabel(forceMediaRelay ? 'Relayed through TURN' : 'WebRTC path connected');
+        } else if (connectionState === 'failed') {
+          if (reconnectAttempts < 1 && socket && socket.readyState < WebSocket.CLOSING) {
+            reconnectAttempts += 1;
+            status.textContent = 'Connection lost · retrying once…';
+            reconnectTimer = setTimeout(() => {
+              if (!stream.classList.contains('hidden')) connect({ direct: currentDirect, retry: true });
+            }, 1500);
+          } else {
+            showError(forceMediaRelay
+              ? 'The TURN media relay could not establish a path. Check that TURN ports and the external address are configured.'
+              : 'The direct connection failed. Check UDP connectivity and make sure your VPS TURN relay is running.');
+          }
+        }
       };
       await pc.setRemoteDescription({ type: message.sdp_type || 'offer', sdp: message.sdp });
       const answer = await pc.createAnswer();
@@ -277,7 +297,11 @@
     }
   }
 
-  async function connect({ direct = false } = {}) {
+  async function connect({ direct = false, retry = false } = {}) {
+    if (!retry) {
+      currentDirect = direct;
+      reconnectAttempts = 0;
+    }
     const hostId = direct ? localHostId : hostInput.value.trim().toLowerCase();
     const savedToken = getToken(hostId);
     if (!savedToken && !codeInput.value.trim()) {
@@ -287,7 +311,7 @@
       codeInput.focus();
       return;
     }
-    if (socket || pc) await disconnect();
+    if (socket || pc) await disconnect({ preserveRetry: retry });
     streamError.classList.add('hidden');
     window.__joinedIceServers = [];
     inputAvailable = false;

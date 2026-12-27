@@ -6,23 +6,36 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
-      STUN_URLS: ${STUN_URLS:-stun:stun.l.google.com:19302}
-      TURN_HOST: ${TURN_HOST:-}
+      STUN_URLS: ${STUN_URLS:-stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302}
+      TURN_HOST: ${TURN_HOST:?Set TURN_HOST to the public TURN hostname}
       TURN_PORT: ${TURN_PORT:-3478}
       TURN_REALM: ${TURN_REALM:-lumen}
-      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-}\n      TURN_URLS: ${TURN_URLS:-}\n      TURN_USERNAME: ${TURN_USERNAME:-}\n      TURN_CREDENTIAL: ${TURN_CREDENTIAL:-}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET}
       TURN_CREDENTIAL_TTL: ${TURN_CREDENTIAL_TTL:-3600}
-      FORCE_MEDIA_RELAY: ${FORCE_MEDIA_RELAY:-1}
+      FORCE_MEDIA_RELAY: ${FORCE_MEDIA_RELAY:-0}
       MAX_HOSTS: ${MAX_HOSTS:-10000}
       RELAY_CODE_PEPPER: ${RELAY_CODE_PEPPER:?Set RELAY_CODE_PEPPER}
     expose:
       - "8787"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - relay_net
 
+  # Host networking lets coturn bind the VPS interfaces directly, including IPv6
+  # when IPv6 is enabled on the VPS, without a Docker media-port NAT mapping.
   turn:
     image: coturn/coturn:4.6.2
     restart: unless-stopped
+    network_mode: host
     entrypoint: ["/bin/sh", "/opt/lumen/turn-entrypoint.sh"]
     environment:
       TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET}
@@ -30,23 +43,16 @@ services:
       TURN_PORT: ${TURN_PORT:-3478}
       TURN_MIN_PORT: ${TURN_MIN_PORT:-49160}
       TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
-      # Format: PUBLIC_IP/172.29.0.10 when Docker is behind NAT.
       TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
     volumes:
       - ./turn-entrypoint.sh:/opt/lumen/turn-entrypoint.sh:ro
-    ports:
-      - "${TURN_PORT:-3478}:${TURN_PORT:-3478}/udp"
-      - "${TURN_PORT:-3478}:${TURN_PORT:-3478}/tcp"
-      - "${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49160}-${TURN_MAX_PORT:-49200}/udp"
-    networks:
-      relay_net:
-        ipv4_address: 172.29.0.10
 
   caddy:
     image: caddy:2.10.2
     restart: unless-stopped
     depends_on:
-      - relay
+      relay:
+        condition: service_healthy
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN to the HTTPS hostname for the relay}
     ports:
@@ -62,9 +68,6 @@ services:
 
 networks:
   relay_net:
-    ipam:
-      config:
-        - subnet: 172.29.0.0/24
 
 volumes:
   caddy_data:

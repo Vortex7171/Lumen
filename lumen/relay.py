@@ -67,6 +67,14 @@ class RelayRuntime:
 
     def _allowed_join_attempt(self, address: str) -> bool:
         now = time.monotonic()
+        # Expire address buckets periodically so random source addresses cannot
+        # grow this in-memory rate-limit table without bound.
+        if len(self.failed_joins) > 2048:
+            self.failed_joins = {
+                key: [stamp for stamp in stamps if now - stamp < 60]
+                for key, stamps in self.failed_joins.items()
+                if any(now - stamp < 60 for stamp in stamps)
+            }
         attempts = [stamp for stamp in self.failed_joins.get(address, []) if now - stamp < 60]
         self.failed_joins[address] = attempts
         return len(attempts) < 12
@@ -299,7 +307,21 @@ def create_relay_app(config: RelayConfig | None = None) -> FastAPI:
     @app.get("/api/health")
     async def health():
         async with runtime.lock:
-            return {"ok": True, "online_hosts": len(runtime.hosts), "active_sessions": len(runtime.clients)}
+            turn_available = bool(
+                runtime.config.turn_urls
+                and (
+                    runtime.config.turn_shared_secret
+                    or (runtime.config.external_turn_username and runtime.config.external_turn_credential)
+                )
+            )
+            return {
+                "ok": True,
+                "online_hosts": len(runtime.hosts),
+                "active_sessions": len(runtime.clients),
+                "turn_available": turn_available,
+                "media_policy": "turn-only" if runtime.config.force_media_relay and turn_available else "direct-first",
+                "stun_servers": len(runtime.config.stun_urls),
+            }
 
     @app.get("/api/hosts/{host_id}")
     async def host_status(host_id: str):
