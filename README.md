@@ -112,7 +112,7 @@ chmod +x Lumen-Relay
 ./Lumen-Relay --bind 0.0.0.0 --port 8787
 ```
 
-Set `RELAY_CODE_PEPPER` to a long random secret and configure `TURN_HOST`, `TURN_SHARED_SECRET` and `TURN_REALM` for coturn. The standalone executable provides rendezvous/signalling; run coturn on the same relay server (or on a reachable media-relay host) for internet video/audio transport. The Docker Compose deployment includes the coturn service and publishes the TURN media port range. Put HTTPS/WSS in front of the rendezvous relay before exposing it to the internet.
+Set `RELAY_CODE_PEPPER` to a long random secret and configure `TURN_HOST`, `TURN_SHARED_SECRET` and `TURN_REALM` for coturn. The standalone executable provides rendezvous/signalling; run coturn on the same relay server (or on a reachable media-relay host) for internet video/audio transport. The Docker Compose deployment supports managed TURN credentials; to run the optional self-hosted coturn service, enable the `self-hosted-turn` profile. Put HTTPS/WSS in front of the rendezvous relay before exposing it to the internet.
 
 The Docker Compose deployment in `deploy/` remains available and includes Caddy and coturn.
 
