@@ -32,7 +32,7 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.3.1"
+        default: "0.3.2"
 
 permissions:
   contents: write
@@ -69,14 +69,15 @@ jobs:
           New-Item -ItemType Directory -Force desktop/resources/backend | Out-Null
           Copy-Item dist/Lumen-Service.exe desktop/resources/backend/Lumen-Service.exe
       - name: Generate Windows app icon
+        working-directory: desktop
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force desktop/resources | Out-Null
-          python -c "from PIL import Image; image=Image.open('lumen/static/icon-512.png').convert('RGBA'); image.save('desktop/resources/lumen.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          npm install --no-audit --no-fund
+          npm run icons:render
+          python -c "from PIL import Image; image=Image.open('resources/lumen-icon-512.png').convert('RGBA'); image.save('resources/lumen.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
       - name: Build and package Electron application
         working-directory: desktop
         run: |
-          npm install --no-audit --no-fund
           npm run typecheck
           npm run dist:win
       - name: Package standalone relay
@@ -95,7 +96,7 @@ jobs:
 
   build-linux:
     name: Linux desktop
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -119,12 +120,18 @@ jobs:
         run: |
           pyinstaller --clean --noconfirm service.spec
           pyinstaller --clean --noconfirm relay.spec
+          pyi-archive_viewer -l dist/Lumen-Service > dist/Lumen-Service.archive.txt
+          if grep -q "libmvec.so.1" dist/Lumen-Service.archive.txt; then
+            echo "The Linux sidecar must not bundle the build machine's libmvec.so.1."
+            exit 1
+          fi
           mkdir -p desktop/resources/backend
           cp dist/Lumen-Service desktop/resources/backend/Lumen-Service
       - name: Build and package Electron application
         working-directory: desktop
         run: |
           npm install --no-audit --no-fund
+          npm run icons:render
           npm run typecheck
           npm run dist:linux
       - name: Package standalone relay
@@ -174,22 +181,24 @@ jobs:
           mkdir -p desktop/resources/backend
           cp dist/Lumen-Service desktop/resources/backend/Lumen-Service
       - name: Generate the macOS app icon
-        run: |
-          mkdir -p desktop/resources/lumen.iconset
-          sips -z 16 16 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_16x16.png
-          sips -z 32 32 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_16x16@2x.png
-          sips -z 32 32 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_32x32.png
-          sips -z 64 64 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_32x32@2x.png
-          sips -z 128 128 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_128x128.png
-          sips -z 256 256 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_128x128@2x.png
-          sips -z 256 256 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_256x256.png
-          sips -z 512 512 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_256x256@2x.png
-          sips -z 512 512 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_512x512.png
-          iconutil -c icns desktop/resources/lumen.iconset -o desktop/resources/lumen.icns
-      - name: Build and package Electron application
         working-directory: desktop
         run: |
           npm install --no-audit --no-fund
+          npm run icons:render
+          mkdir -p resources/lumen.iconset
+          sips -z 16 16 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_16x16.png
+          sips -z 32 32 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_16x16@2x.png
+          sips -z 32 32 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_32x32.png
+          sips -z 64 64 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_32x32@2x.png
+          sips -z 128 128 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_128x128.png
+          sips -z 256 256 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_128x128@2x.png
+          sips -z 256 256 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_256x256.png
+          sips -z 512 512 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_256x256@2x.png
+          sips -z 512 512 resources/lumen-icon-512.png --out resources/lumen.iconset/icon_512x512.png
+          iconutil -c icns resources/lumen.iconset -o resources/lumen.icns
+      - name: Build and package Electron application
+        working-directory: desktop
+        run: |
           npm run typecheck
           npm run dist:mac
       - uses: actions/upload-artifact@v4
@@ -199,7 +208,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish Lumen 0.3.1
+    name: Publish Lumen 0.3.2
     if: github.event_name != 'pull_request'
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
@@ -215,7 +224,7 @@ jobs:
           if [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.3.1"
+            TAG="v0.3.2"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2

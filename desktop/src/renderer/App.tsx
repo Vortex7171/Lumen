@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import lumenMark from "../../../lumen/static/lumen-mark.svg";
 import {
   Activity,
   ArrowRight,
@@ -26,11 +27,10 @@ import {
   ShieldCheck,
   Signal,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Wifi,
   X,
-  Zap
+  Zap,
 } from "lucide-react";
 
 type Page = "home" | "devices" | "host" | "settings";
@@ -72,7 +72,7 @@ const defaultSettings: Settings = {
   host_port: 47821,
   relay_url: "",
   allow_input: false,
-  capture_audio: true,
+  capture_audio: false,
   video_encoder: "auto",
   max_width: 1920
 };
@@ -108,8 +108,7 @@ function App() {
       const [nextDevices, nextSettings, nextHost] = await Promise.all([
         api<Device[]>("GET", "/api/desktop/devices"),
         api<Settings>("GET", "/api/desktop/settings"),
-        api<HostStatus>("GET", "/api/desktop/host"),
-        api("GET", "/api/desktop/health")
+        api<HostStatus>("GET", "/api/desktop/host")
       ]);
       setDevices(nextDevices);
       setSettings(nextSettings);
@@ -247,7 +246,7 @@ function App() {
     <div className="app-frame">
       <aside className="sidebar">
         <div className="brand-lockup">
-          <div className="brand-mark"><span /></div>
+          <img className="brand-mark" src={lumenMark} alt="" />
           <div className="brand-word">lumen<span>.</span></div>
         </div>
         <div className="sidebar-caption">WORKSPACE</div>
@@ -265,15 +264,15 @@ function App() {
           <div className="sidebar-promo">
             <div className="promo-icon"><ShieldCheck size={17} /></div>
             <div>
-              <strong>Private by design</strong>
-              <span>Direct-first. Encrypted media.</span>
+              <strong>You are in control</strong>
+              <span>Remote input is off by default.</span>
             </div>
           </div>
           <div className="service-state">
             <span className={serviceReady ? "status-pip online" : "status-pip"} />
             <span>{serviceReady ? "Desktop service running" : "Starting local service"}</span>
           </div>
-          <div className="sidebar-version">LUMEN DESKTOP <span>0.4.0</span></div>
+          <div className="sidebar-version">LUMEN DESKTOP <span>0.3.2</span></div>
         </div>
       </aside>
 
@@ -281,10 +280,9 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle(page)}</strong></div>
           <div className="topbar-actions">
-            <div className="topbar-status"><span className="status-pip online" /> Local service</div>
+            <div className="topbar-status"><span className={serviceReady ? "status-pip online" : "status-pip"} /> {serviceReady ? "Local service ready" : "Connecting to local service"}</div>
             <div className="topbar-divider" />
             <button className="icon-quiet" title="Refresh" onClick={() => void refresh()}><RefreshCw size={16} /></button>
-            <div className="avatar">L</div>
           </div>
         </header>
 
@@ -292,6 +290,7 @@ function App() {
           {page === "home" && (
             <Overview
               devices={devices}
+              settings={settings}
               host={host}
               onNavigate={navigate}
               onAdd={() => setAddOpen(true)}
@@ -372,60 +371,54 @@ function PageHeading(props: { eyebrow: string; title: string; subtitle: string; 
 
 function Overview(props: {
   devices: Device[];
+  settings: Settings;
   host: HostStatus;
   onNavigate: (page: Page) => void;
   onAdd: () => void;
   onConnect: (device: Device) => void;
 }) {
+  const hasRelay = Boolean(props.settings.relay_url.trim());
+
   return (
     <div className="page-content overview-page">
-      <section className="hero-panel">
-        <div className="hero-copy">
-          <div className="hero-kicker"><span className="kicker-star"><Sparkles size={13} /></span> YOUR DESKTOP, WITHOUT THE DISTANCE</div>
-          <h1>Everything you need.<br /><span>Right where you left it.</span></h1>
-          <p>Connect to your computers with a fast, private remote desktop experience. Your saved devices are always one click away.</p>
-          <div className="hero-actions">
-            <button className="button button-primary" onClick={props.onAdd}><Plus size={17} /> Add a computer</button>
-            <button className="button button-secondary" onClick={() => props.onNavigate("host")}>Set up this PC <ArrowRight size={16} /></button>
-          </div>
+      <section className="overview-header">
+        <div className="overview-title">
+          <div className="eyebrow">OVERVIEW</div>
+          <h1>Your computers</h1>
+          <p>Choose a saved computer to connect, or add another one to your library.</p>
         </div>
-        <div className="hero-visual" aria-hidden="true">
-          <div className="visual-orbit orbit-one" />
-          <div className="visual-orbit orbit-two" />
-          <div className="visual-glow" />
-          <div className="visual-monitor">
-            <div className="monitor-top"><span /><span /><span /><i>SESSION READY</i></div>
-            <div className="monitor-screen">
-              <div className="screen-sidebar"><b /><b /><b /><b /></div>
-              <div className="screen-main">
-                <div className="screen-line wide" /><div className="screen-line medium" />
-                <div className="screen-cards"><span /><span /><span /></div>
-                <div className="screen-chart"><i /><i /><i /><i /><i /><i /><i /></div>
-              </div>
-            </div>
-            <div className="monitor-stand" />
-          </div>
-          <div className="floating-chip chip-latency"><Zap size={13} /> Direct connection</div>
-          <div className="floating-chip chip-lock"><LockKeyhole size={13} /> Encrypted stream</div>
+        <div className="overview-actions">
+          <button className="button button-primary" onClick={props.onAdd}><Plus size={16} /> Add computer</button>
+          <button className="button button-secondary" onClick={() => props.onNavigate("host")}>Host settings <ArrowRight size={15} /></button>
         </div>
       </section>
 
       <div className="stat-grid">
-        <StatCard icon={<Laptop size={18} />} label="SAVED COMPUTERS" value={String(props.devices.length).padStart(2, "0")} note="In your device library" />
         <StatCard
-          icon={<MonitorUp size={18} />}
+          icon={<Laptop size={17} />}
+          label="SAVED COMPUTERS"
+          value={String(props.devices.length)}
+          note="In your library"
+        />
+        <StatCard
+          icon={<MonitorUp size={17} />}
           label="THIS COMPUTER"
           value={props.host.running ? "Hosting" : "Not hosting"}
-          note={props.host.running ? "Ready for a remote connection" : "Enable hosting when you need it"}
+          note={props.host.running ? "Available for trusted connections" : "Hosting is currently off"}
           accent={props.host.running}
         />
-        <StatCard icon={<Network size={18} />} label="CONNECTION MODE" value="Direct first" note="TURN relay available as fallback" />
+        <StatCard
+          icon={<Network size={17} />}
+          label="NETWORK"
+          value={hasRelay ? "Relay configured" : "Local network"}
+          note={hasRelay ? "Direct connection first, relay as fallback" : "Configure a relay in Preferences for internet use"}
+        />
       </div>
 
       <div className="section-row">
         <div>
-          <div className="eyebrow">YOUR LIBRARY</div>
           <h2>Recent computers</h2>
+          <p>Your saved devices, ready when you need them.</p>
         </div>
         <button className="text-button" onClick={() => props.onNavigate("devices")}>View all <ChevronRight size={15} /></button>
       </div>

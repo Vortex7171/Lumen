@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
@@ -214,7 +214,13 @@ app.whenReady().then(async () => {
     await startBackend();
     createWindow();
   } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
     console.error("Lumen startup failed:", error);
+    dialog.showErrorBox(
+      "Lumen could not start",
+      "The local desktop service did not start.\n\n" + detail +
+        "\n\nPlease install the latest Lumen build for your platform. If the problem continues, include this message when reporting it."
+    );
     app.quit();
   }
 });
