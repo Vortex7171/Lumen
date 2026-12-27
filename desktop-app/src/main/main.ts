@@ -104,7 +104,7 @@ ipcMain.handle("lumen:request", async (_event, request: { path: string; method?:
     body: request.body === undefined ? undefined : JSON.stringify(request.body),
     signal: AbortSignal.timeout(15000)
   });
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch((): Record<string, unknown> => ({})) as Record<string, unknown>;
   if (!response.ok) {
     throw new Error(typeof data.detail === "string" ? data.detail : "Lumen backend error (" + response.status + ").");
   }
