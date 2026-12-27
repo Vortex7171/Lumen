@@ -288,7 +288,7 @@ class MainWindow(QMainWindow):
         for heading, value_name, detail in (
             ("SAVED DEVICES", "overview_device_count", "Computers in your library"),
             ("HOST STATUS", "overview_host_state", "Share this computer securely"),
-            ("LAST CONNECTION", "overview_recent", "Your most recently opened device"),
+            ("RECENT DEVICE", "overview_recent", "The last computer you opened"),
         ):
             card = QFrame()
             card.setObjectName("overviewCard")
