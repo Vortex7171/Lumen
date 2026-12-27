@@ -146,7 +146,9 @@ class RelayConfig:
         turn_host = os.getenv("TURN_HOST", "").strip()
         turn_port = os.getenv("TURN_PORT", "3478")
         configured_turn_urls = os.getenv("TURN_URLS", "").strip()
-        turn_urls: tuple[str, ...] = tuple(\n            x.strip() for x in configured_turn_urls.split(",") if x.strip()\n        )
+        turn_urls: tuple[str, ...] = tuple(
+            x.strip() for x in configured_turn_urls.split(",") if x.strip()
+        )
         if not turn_urls and turn_host:
             turn_urls = (
                 f"turn:{turn_host}:{turn_port}?transport=udp",
