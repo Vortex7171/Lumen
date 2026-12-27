@@ -48,6 +48,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon="packaging/icons/lumen.ico" if sys.platform == "win32" else None,
     disable_windowed_traceback=False,
 )
 coll = COLLECT(
