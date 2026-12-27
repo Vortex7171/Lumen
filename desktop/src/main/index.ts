@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, shell, Tray } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -13,6 +15,126 @@ let backend: ChildProcess | null = null;
 let backendPort = 0;
 let backendToken = "";
 let backendReady: Promise<void> | null = null;
+
+type AppPrefs = { startOnBoot: boolean; closeToTray: boolean; notifications: boolean };
+type HostState = { running: boolean; viewers: number };
+
+let tray: Tray | null = null;
+let quitting = false;
+let viewers = 0;
+let sleepBlocker: number | null = null;
+const startHidden = process.argv.includes("--hidden");
+
+const prefsPath = () => path.join(app.getPath("userData"), "app-prefs.json");
+
+function readPrefs(): AppPrefs {
+  const defaults: AppPrefs = { startOnBoot: false, closeToTray: true, notifications: true };
+  try {
+    return { ...defaults, ...JSON.parse(fs.readFileSync(prefsPath(), "utf8")) };
+  } catch {
+    return defaults;
+  }
+}
+
+// Electron has no login-item support on Linux, so write the XDG autostart entry ourselves.
+function applyStartOnBoot(enabled: boolean): void {
+  if (process.platform !== "linux") {
+    app.setLoginItemSettings({ openAtLogin: enabled, args: ["--hidden"] });
+    return;
+  }
+  const directory = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "autostart");
+  const entry = path.join(directory, "lumen.desktop");
+  if (!enabled) {
+    fs.rmSync(entry, { force: true });
+    return;
+  }
+  const command = isDevelopment ? `"${process.execPath}" "${app.getAppPath()}"` : `"${process.execPath}"`;
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(entry, `[Desktop Entry]\nType=Application\nName=Lumen\nExec=${command} --hidden\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`);
+}
+
+function writePrefs(patch: Partial<AppPrefs>): AppPrefs {
+  const next = { ...readPrefs() };
+  for (const key of ["startOnBoot", "closeToTray", "notifications"] as const) {
+    if (typeof patch[key] === "boolean") next[key] = patch[key];
+  }
+  if (typeof patch.startOnBoot === "boolean") applyStartOnBoot(next.startOnBoot);
+  fs.writeFileSync(prefsPath(), JSON.stringify(next));
+  return next;
+}
+
+function showWindow(): void {
+  if (!mainWindow) createWindow();
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.show();
+  mainWindow?.focus();
+}
+
+function notify(body: string): void {
+  if (readPrefs().notifications && Notification.isSupported()) new Notification({ title: "Lumen", body }).show();
+}
+
+async function setHosting(running: boolean): Promise<void> {
+  try {
+    await requestBackend("POST", "/api/desktop/host/" + (running ? "start" : "stop"));
+    await watchHost();
+  } catch (error) {
+    dialog.showErrorBox("Lumen", error instanceof Error ? error.message : String(error));
+  }
+}
+
+function updateTray(state: HostState): void {
+  if (!tray) return;
+  const status = !state.running ? "Hosting is off" : state.viewers ? "Someone is connected" : "Ready for connections";
+  tray.setToolTip("Lumen: " + status);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: status, enabled: false },
+    { type: "separator" },
+    { label: "Open Lumen", click: showWindow },
+    { label: state.running ? "Stop hosting" : "Start hosting", click: () => void setHosting(!state.running) },
+    { type: "separator" },
+    { label: "Quit Lumen", click: () => app.quit() }
+  ]));
+}
+
+let lastState = "";
+
+// Keeps the tray current, announces viewers, and stops the computer sleeping mid-session.
+async function watchHost(): Promise<void> {
+  let state: HostState;
+  try {
+    const result = await requestBackend("GET", "/api/desktop/host") as HostState;
+    state = { running: Boolean(result.running), viewers: Number(result.viewers) || 0 };
+  } catch {
+    return;
+  }
+  if (state.viewers > viewers) notify("Someone connected to this computer.");
+  if (state.viewers < viewers) notify("The viewer disconnected.");
+  viewers = state.viewers;
+  if (viewers && sleepBlocker === null) sleepBlocker = powerSaveBlocker.start("prevent-display-sleep");
+  if (!viewers && sleepBlocker !== null) {
+    powerSaveBlocker.stop(sleepBlocker);
+    sleepBlocker = null;
+  }
+  // Rebuilding an unchanged menu would close it while the user is reading it.
+  const key = JSON.stringify(state);
+  if (key !== lastState) {
+    lastState = key;
+    updateTray(state);
+  }
+}
+
+function createTray(): void {
+  const folder = isDevelopment ? path.join(projectRoot(), "lumen", "static") : path.join(process.resourcesPath, "viewer");
+  try {
+    const icon = nativeImage.createFromPath(path.join(folder, "lumen-32.png"));
+    tray = new Tray(process.platform === "darwin" ? icon.resize({ width: 18, height: 18 }) : icon);
+    tray.on("click", showWindow);
+    updateTray({ running: false, viewers: 0 });
+  } catch (error) {
+    console.warn("No system tray available:", error);
+  }
+}
 
 type DeviceInput = { name: string; address?: string; host_id?: string; relay?: string; code?: string };
 
@@ -43,10 +165,12 @@ function startBackend(): Promise<void> {
     backend = spawn(command.command, command.args, {
       cwd: command.cwd,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      // The service exits when this pipe closes, so it can never outlive the app.
+      stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...process.env,
         LUMEN_DESKTOP_TOKEN: backendToken,
+        LUMEN_EXIT_WITH_PARENT: "1",
         PYTHONPATH: isDevelopment ? projectRoot() : process.env.PYTHONPATH || ""
       }
     });
@@ -170,6 +294,8 @@ async function openSession(device: DeviceInput): Promise<void> {
   });
 }
 
+let hintShown = false;
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1180, height: 780, minWidth: 900, minHeight: 620,
@@ -184,7 +310,14 @@ function createWindow(): void {
     }
   });
 
-  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.once("ready-to-show", () => { if (!startHidden || !tray) mainWindow?.show(); });
+  mainWindow.on("close", (event) => {
+    if (quitting || !tray || !readPrefs().closeToTray) return;
+    event.preventDefault();
+    mainWindow?.hide();
+    if (!hintShown) notify("Still running in the system tray. Quit from the tray icon.");
+    hintShown = true;
+  });
   mainWindow.on("closed", () => { mainWindow = null; });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://")) void shell.openExternal(url);
@@ -222,13 +355,26 @@ ipcMain.handle("lumen:open-external", async (_event, address: string) => {
   return { opened: true };
 });
 
+ipcMain.handle("lumen:app-prefs", (_event, patch?: Partial<AppPrefs>) => patch ? writePrefs(patch) : readPrefs());
+
 Menu.setApplicationMenu(null);
 
+// A second launch just brings the running copy forward.
+const primary = app.requestSingleInstanceLock();
+if (!primary) app.quit();
+app.on("second-instance", showWindow);
+
 app.whenReady().then(async () => {
+  if (!primary) return;
   app.setAppUserModelId("app.lumen.desktop");
   try {
     await startBackend();
+    createTray();
     createWindow();
+    // Refresh the autostart entry in case the app folder moved since it was written.
+    if (readPrefs().startOnBoot) applyStartOnBoot(true);
+    setInterval(() => void watchHost(), 3000);
+    void watchHost();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.error("Lumen startup failed:", error);
@@ -245,6 +391,8 @@ app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 app.on("before-quit", () => {
+  quitting = true;
+  backend?.stdin?.end();
   backend?.kill();
   backend = null;
   backendPort = 0;

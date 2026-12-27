@@ -19,6 +19,9 @@
   let wanted = false;
   let remoteCursor = null;
   let encoder = "";
+  let adapted = null; // Mbps in use while auto bitrate is below the chosen value
+  let badSeconds = 0;
+  let goodSeconds = 0;
   let pendingCode = query.get("code") || "";
 
   const store = {
@@ -63,6 +66,8 @@
     pc?.close();
     socket = pc = channel = null;
     remoteCursor = null;
+    adapted = null;
+    badSeconds = goodSeconds = 0;
     $("cursor").hidden = true;
     $("stats").replaceChildren();
     video.srcObject = null;
@@ -221,12 +226,12 @@
     for (const option of $("max-width").options) option.disabled = Number(option.value) > message.limits.max_width;
     $("max-width").value = String(message.max_width);
     $("fps").value = String(message.fps);
-    $("bitrate").value = String(Math.round(message.bitrate_kbps / 1000));
+    if (adapted === null) $("bitrate").value = String(Math.round(message.bitrate_kbps / 1000));
     applyView();
   }
 
   // Stream and viewer preferences persist between sessions.
-  const preferences = ["max-width", "fps", "bitrate", "fit", "volume", "mouse-mode", "audio-on", "control", "show-stats"];
+  const preferences = ["max-width", "fps", "bitrate", "fit", "volume", "mouse-mode", "audio-on", "control", "show-stats", "auto-bitrate"];
   for (const id of preferences) {
     const element = $(id);
     const saved = store.get("lumen-pref-" + id, null);
@@ -275,6 +280,23 @@
   // Green until the first threshold, amber up to the second, red beyond.
   const grade = (value, warn, bad) => (value >= bad ? "bad" : value >= warn ? "warn" : "");
 
+  // The slider is the ceiling: back off quickly on packet loss, climb back slowly.
+  function adaptBitrate(loss) {
+    const ceiling = Number($("bitrate").value);
+    if (!$("auto-bitrate").checked) return;
+    badSeconds = loss > 3 ? badSeconds + 1 : 0;
+    goodSeconds = loss < 0.5 ? goodSeconds + 1 : 0;
+    const current = adapted ?? ceiling;
+    let next = current;
+    if (badSeconds >= 3) next = Math.max(3, Math.round(current * 0.7));
+    else if (adapted !== null && goodSeconds >= 10) next = Math.min(ceiling, Math.ceil(current * 1.2));
+    if (next === current) return;
+    badSeconds = goodSeconds = 0;
+    adapted = next < ceiling ? next : null;
+    send({ event: "config", bitrate_kbps: next * 1000 });
+    toast(`Bitrate ${next < current ? "lowered" : "raised"} to ${next} Mbps.`);
+  }
+
   function startStats() {
     clearInterval(statsTimer);
     let previous = null;
@@ -304,6 +326,7 @@
       const frames = previous.frames - last.frames;
       const dropped = Math.max(0, previous.dropped - last.dropped);
       const jitter = (inbound.jitter || 0) * 1000;
+      adaptBitrate(loss);
       renderStats([
         ["Ping", ping != null ? ping + " ms" : "?", grade(ping, 60, 120)],
         ["Loss", loss.toFixed(1) + "%", grade(loss, 0.5, 3)],
@@ -490,6 +513,12 @@
       send({ event: "config", [key]: Number($(id).value) * (id === "bitrate" ? 1000 : 1) });
     });
   }
+  const resetAdapted = () => { adapted = null; badSeconds = goodSeconds = 0; };
+  $("bitrate").addEventListener("change", resetAdapted);
+  $("auto-bitrate").addEventListener("change", () => {
+    resetAdapted();
+    send({ event: "config", bitrate_kbps: Number($("bitrate").value) * 1000 });
+  });
   for (const id of ["fit", "bitrate", "show-stats", "control", "mouse-mode"]) $(id).addEventListener("input", applyView);
   for (const id of ["audio-on", "volume"]) $(id).addEventListener("input", applySound);
   document.querySelectorAll("[data-combo]").forEach((button) => {

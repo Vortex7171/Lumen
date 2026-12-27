@@ -17,6 +17,9 @@ const lumenApi = {
   openSession(device: DeviceInput): Promise<{ opened: boolean }> {
     return ipcRenderer.invoke("lumen:open-session", device) as Promise<{ opened: boolean }>;
   },
+  appPrefs(patch?: Partial<{ startOnBoot: boolean; closeToTray: boolean; notifications: boolean }>) {
+    return ipcRenderer.invoke("lumen:app-prefs", patch) as Promise<{ startOnBoot: boolean; closeToTray: boolean; notifications: boolean }>;
+  },
   openExternal(address: string): Promise<{ opened: boolean }> {
     return ipcRenderer.invoke("lumen:open-external", address) as Promise<{ opened: boolean }>;
   }

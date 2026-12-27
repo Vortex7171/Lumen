@@ -1,10 +1,10 @@
-# Lumen 0.4.0
+# Lumen 0.4.1
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
 Lumen is designed around a clean desktop library: save your computers once, connect directly over your LAN, and use your own rendezvous service plus TURN media-relay stack for internet connections.
 
-## What's new in 0.4.0
+## What's new in 0.4.1
 
 - Live in-session menu: switch display, resolution, frame rate and bitrate (up to 100 Mbps).
 - New capture pipeline (GPU encoder or x264 through FFmpeg) with no viewer playout buffering.

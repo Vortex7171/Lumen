@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 import urllib.request
@@ -552,6 +553,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Lumen's private local desktop control service")
     parser.parse_args()
     token = os.environ.get("LUMEN_DESKTOP_TOKEN", "")
+    if os.environ.get("LUMEN_EXIT_WITH_PARENT") == "1":
+        # A packaged build runs behind a bootloader process, so killing that alone
+        # would leave this one hosting. The closed pipe tells us the app has gone.
+        def watch_parent() -> None:
+            sys.stdin.buffer.read()
+            os._exit(0)
+
+        threading.Thread(target=watch_parent, name="LumenParent", daemon=True).start()
     app = create_app(token=token)
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -393,6 +393,12 @@ function SettingsPage(props: { settings: Settings; busy: boolean; run: Run; onSa
         </div>
       </header>
 
+      <StartupSection run={props.run} onStartOnBoot={async () => {
+        if (props.settings.autostart_host) return;
+        const next = await props.run(() => api<Settings>("PUT", "settings", { ...props.settings, autostart_host: true }));
+        if (next) { set({ autostart_host: true }); props.onSaved(next); }
+      }} />
+
       <Section title="Connection" note="The relay introduces your two computers. The stream goes directly between them (IPv6 or UDP hole punching) and only passes through the relay if that fails.">
         <div className="choices" role="radiogroup" aria-label="Relay">
           {([
@@ -452,6 +458,29 @@ function SettingsPage(props: { settings: Settings; busy: boolean; run: Run; onSa
         <Field label="Host port" hint="Used for LAN connections. Default 47821."><input type="number" min={1024} max={65535} value={draft.host_port} onChange={(e) => set({ host_port: Number(e.target.value) })} /></Field>
       </Section>
     </form>
+  );
+}
+
+type AppPrefs = Awaited<ReturnType<Window["lumen"]["appPrefs"]>>;
+
+function StartupSection(props: { run: Run; onStartOnBoot: () => void }) {
+  const [prefs, setPrefs] = useState<AppPrefs | null>(null);
+  const { run } = props;
+  useEffect(() => { void run(() => window.lumen.appPrefs()).then((value) => value && setPrefs(value)); }, [run]);
+
+  const change = async (patch: Partial<AppPrefs>) => {
+    const next = await run(() => window.lumen.appPrefs(patch), "Saved.");
+    if (next) setPrefs(next);
+    if (patch.startOnBoot) props.onStartOnBoot();
+  };
+
+  if (!prefs) return null;
+  return (
+    <Section title="Startup and tray" note="These apply as soon as you change them.">
+      <Check checked={prefs.startOnBoot} onChange={(v) => void change({ startOnBoot: v })} label="Start Lumen when I log in" hint="Opens quietly in the tray and starts hosting." />
+      <Check checked={prefs.closeToTray} onChange={(v) => void change({ closeToTray: v })} label="Keep running in the tray when I close the window" />
+      <Check checked={prefs.notifications} onChange={(v) => void change({ notifications: v })} label="Notify me when someone connects or disconnects" />
+    </Section>
   );
 }
 
