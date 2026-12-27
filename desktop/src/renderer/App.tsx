@@ -30,6 +30,7 @@ import {
   Trash2,
   Wifi,
   X,
+  Zap,
 } from "lucide-react";
 
 type Page = "home" | "devices" | "host" | "settings";
