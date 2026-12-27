@@ -1,18 +1,18 @@
-# Lumen 0.2.2 — relay pairing usability
+# Unreleased — Lumen desktop polish and diagnostics
 
-## Improved
+## Added
 
-- Show the persistent Host ID on the Host this PC page.
-- Add a one-click Copy Host ID action beside the existing Copy pairing code action.
-- Explain when the Host ID is required (relay/internet) versus when a LAN URL is sufficient.
-- Keep the account-free per-device trust model and private in-process trusted-device management from 0.2.1.
+- A Home overview with saved-device count, host status, recent connection, and direct navigation to adding devices, the device library, and host setup.
+- Persistent settings updates for host port, relay URL, remote input permission, audio capture and encoder preference.
+- An original Lumen SVG brand mark, desktop window icon, web favicon, PWA icons, PNG sizes from 16×16 through 512×512, and a Windows ICO for packaged builds.
+- A Linux desktop entry and per-user installer script.
+- Expanded WebRTC diagnostics showing FPS, received bitrate, RTT, jitter, packet loss, average decode time, resolution, route and connection state.
+- Tests for the direct-first ICE default and explicit TURN-only setting.
 
-## Included
+## Changed
 
-- Native desktop clients for Windows, Linux and macOS (Intel and Apple Silicon build targets).
-- Optional host mode in Settings.
-- Saved computer library and persistent device trust tokens with host-side revocation.
-- Standalone Windows and Linux signalling relay executables.
-- Direct LAN streaming and relay-assisted WebRTC signalling.
+- Internet ICE now prefers direct peer-to-peer connectivity by default and uses TURN as a fallback. Set `FORCE_MEDIA_RELAY=1` to force TURN.
 
-This remains an early engineering preview. Audio, GPU hardware encoding, adaptive bitrate, UPnP, automatic LAN discovery and a fully native video renderer are not included yet.
+## Scope
+
+This is an incremental product-polish update, not the full roadmap. Existing WebRTC, pairing, trust-store, host capture and encoder components remain in place. No public relay is operated by the project, and this update does not claim adaptive bitrate, multiple viewers, virtual displays, microphone streaming, AV1/HDR, or complete native Windows capture support.
