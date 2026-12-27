@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from PySide6.QtCore import QSettings, QTimer, QUrl, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -180,6 +180,9 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"Lumen {__version__}")
+        icon_path = Path(__file__).resolve().parent / "static" / "lumen-mark.svg"
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1240, 820)
         self.setMinimumSize(980, 660)
         self.store = DeviceStore()
@@ -211,9 +214,18 @@ class MainWindow(QMainWindow):
         side_layout.setContentsMargins(18, 24, 18, 18)
         side_layout.setSpacing(10)
 
-        brand = QLabel("◈  Lumen")
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(4, 0, 0, 0)
+        brand_icon = QLabel()
+        icon_path = Path(__file__).resolve().parent / "static" / "lumen-mark.svg"
+        if icon_path.is_file():
+            brand_icon.setPixmap(QIcon(str(icon_path)).pixmap(30, 30))
+        brand_row.addWidget(brand_icon)
+        brand = QLabel("Lumen")
         brand.setObjectName("brand")
-        side_layout.addWidget(brand)
+        brand_row.addWidget(brand)
+        brand_row.addStretch(1)
+        side_layout.addLayout(brand_row)
         tagline = QLabel("REMOTE DESKTOP")
         tagline.setObjectName("tagline")
         side_layout.addWidget(tagline)
@@ -221,7 +233,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.nav_buttons: list[QPushButton] = []
-        for label, index in (("▦   Computers", 0), ("▣   Host this PC", 1), ("⚙   Settings", 2)):
+        for label, index in (("⌂   Home", 0), ("▦   Devices", 1), ("▣   Host this PC", 2), ("⚙   Settings", 3)):
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -235,10 +247,12 @@ class MainWindow(QMainWindow):
         side_status.setObjectName("sideStatus")
         side_layout.addWidget(side_status)
 
+        self.overview_page = self._build_overview_page()
         self.devices_page = self._build_devices_page()
         self.host_page = self._build_host_page()
         self.settings_page = self._build_settings_page()
         self.session_page = self._build_session_page()
+        self.stack.addWidget(self.overview_page)
         self.stack.addWidget(self.devices_page)
         self.stack.addWidget(self.host_page)
         self.stack.addWidget(self.settings_page)
@@ -251,6 +265,91 @@ class MainWindow(QMainWindow):
         exit_action = QAction("Quit Lumen", self)
         exit_action.triggered.connect(self.close)
         self.addAction(exit_action)
+
+    def _build_overview_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(34, 30, 34, 30)
+        layout.setSpacing(20)
+
+        eyebrow = QLabel("YOUR REMOTE DESKTOP")
+        eyebrow.setObjectName("sectionLabel")
+        title = QLabel("Welcome to Lumen")
+        title.setObjectName("pageTitle")
+        subtitle = QLabel("Your computers, ready when you need them.")
+        subtitle.setObjectName("muted")
+        layout.addWidget(eyebrow)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        for heading, value_name, detail in (
+            ("SAVED DEVICES", "overview_device_count", "Computers in your library"),
+            ("HOST STATUS", "overview_host_state", "Share this computer securely"),
+            ("LAST CONNECTION", "overview_recent", "Your most recently opened device"),
+        ):
+            card = QFrame()
+            card.setObjectName("overviewCard")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(18, 18, 18, 18)
+            card_layout.setSpacing(9)
+            heading_label = QLabel(heading)
+            heading_label.setObjectName("sectionLabel")
+            value = QLabel("—")
+            value.setObjectName("overviewValue")
+            value.setWordWrap(True)
+            setattr(self, value_name, value)
+            detail_label = QLabel(detail)
+            detail_label.setObjectName("muted")
+            detail_label.setWordWrap(True)
+            card_layout.addWidget(heading_label)
+            card_layout.addWidget(value)
+            card_layout.addWidget(detail_label)
+            cards.addWidget(card, 1)
+        layout.addLayout(cards)
+
+        actions = QFrame()
+        actions.setObjectName("card")
+        action_layout = QVBoxLayout(actions)
+        action_layout.setContentsMargins(22, 20, 22, 20)
+        action_layout.setSpacing(12)
+        action_title = QLabel("Get connected")
+        action_title.setObjectName("cardTitle")
+        action_text = QLabel("Add a computer using its LAN address or the HTTPS address of your own Lumen relay. Pair it once, then reconnect with its saved device token.")
+        action_text.setObjectName("muted")
+        action_text.setWordWrap(True)
+        action_buttons = QHBoxLayout()
+        add_device = QPushButton("＋  Add computer")
+        add_device.setObjectName("primaryButton")
+        add_device.clicked.connect(self.add_device)
+        view_devices = QPushButton("View devices")
+        view_devices.clicked.connect(lambda: self.show_page(1))
+        host_this_pc = QPushButton("Host this PC")
+        host_this_pc.clicked.connect(lambda: self.show_page(2))
+        action_buttons.addWidget(add_device)
+        action_buttons.addWidget(view_devices)
+        action_buttons.addWidget(host_this_pc)
+        action_buttons.addStretch(1)
+        action_layout.addWidget(action_title)
+        action_layout.addWidget(action_text)
+        action_layout.addLayout(action_buttons)
+        layout.addWidget(actions)
+        layout.addStretch(1)
+        return page
+
+    def _refresh_overview(self) -> None:
+        if not hasattr(self, "overview_device_count"):
+            return
+        try:
+            devices = self.store.list()
+            self.overview_device_count.setText(str(len(devices)))
+        except RuntimeError:
+            self.overview_device_count.setText("Unavailable")
+        host_running = self.host_config is not None
+        self.overview_host_state.setText("Running" if host_running else "Stopped")
+        recent_name = str(self.settings.value("last_device_name", "")).strip()
+        self.overview_recent.setText(recent_name or "No recent connection")
 
     def _build_devices_page(self) -> QWidget:
         page = QWidget()
@@ -448,6 +547,11 @@ class MainWindow(QMainWindow):
         form.addWidget(relay_note)
 
         self.host_enabled.toggled.connect(self.toggle_host)
+        self.port.valueChanged.connect(lambda *_: self._save_preferences())
+        self.relay_url.editingFinished.connect(self._save_preferences)
+        self.allow_input.toggled.connect(self._save_preferences)
+        self.audio_enabled.toggled.connect(self._save_preferences)
+        self.video_encoder.currentIndexChanged.connect(lambda *_: self._save_preferences())
         return page
 
     def _build_session_page(self) -> QWidget:
@@ -457,7 +561,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
         top = QHBoxLayout()
         back = QPushButton("←  Computers")
-        back.clicked.connect(lambda: self.show_page(0))
+        back.clicked.connect(lambda: self.show_page(1))
         self.session_title = QLabel("Remote session")
         self.session_title.setObjectName("sessionTitle")
         top.addWidget(back)
@@ -487,7 +591,9 @@ class MainWindow(QMainWindow):
                 background: #0e1725;
                 border-right: 1px solid #202d40;
             }
-            #brand { color: #f5f7ff; font-size: 26px; font-weight: 800; padding-left: 4px; }
+            #brand { color: #f5f7ff; font-size: 25px; font-weight: 800; letter-spacing: -0.8px; padding-left: 2px; }
+            #overviewCard { background: #121e2e; border: 1px solid #273851; border-radius: 15px; }
+            #overviewValue { color: #f4f6ff; font-size: 25px; font-weight: 800; letter-spacing: -0.7px; }
             #tagline, #sectionLabel {
                 color: #7789a5;
                 font-size: 10px;
@@ -607,10 +713,13 @@ class MainWindow(QMainWindow):
             button.setChecked(i == index)
         if index == 0:
             self.refresh_devices()
+            self._refresh_overview()
         elif index == 1:
-            self.refresh_host_status()
+            self.refresh_devices()
         elif index == 2:
-            self.settings_status.setText("Hosting is controlled here. Disabling it stops the local host.")
+            self.refresh_host_status()
+        elif index == 3:
+            self.settings_status.setText("Settings are saved automatically. Restart hosting to apply host-side changes.")
 
     def add_device(self) -> None:
         dialog = AddDeviceDialog(self)
@@ -625,6 +734,7 @@ class MainWindow(QMainWindow):
         self.refresh_devices()
 
     def refresh_devices(self) -> None:
+        self._refresh_overview()
         while self.device_layout.count():
             item = self.device_layout.takeAt(0)
             widget = item.widget()
@@ -683,17 +793,30 @@ class MainWindow(QMainWindow):
         if device.host_id:
             query["host_id"] = [device.host_id]
         url = urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query, doseq=True), parts.fragment))
+        self.settings.setValue("last_device_id", device.device_id)
+        self.settings.setValue("last_device_name", device.name)
+        self.settings.setValue("last_connected_at", int(time.time()))
+        self._refresh_overview()
         self.session_title.setText(f"Connecting · {device.name}")
         self.stack.setCurrentWidget(self.session_page)
         self.web_view.setUrl(QUrl(url))
         self.statusBar().showMessage(f"Opening {device.name}…")
 
-    def toggle_host(self, enabled: bool) -> None:
+    def _save_preferences(self) -> None:
         self.settings.setValue("host_port", self.port.value())
         self.settings.setValue("relay_url", self.relay_url.text().strip())
         self.settings.setValue("allow_input", self.allow_input.isChecked())
         self.settings.setValue("capture_audio", self.audio_enabled.isChecked())
         self.settings.setValue("video_encoder", self.video_encoder.currentData())
+        self.settings.sync()
+        if hasattr(self, "settings_status"):
+            if self.host_server is not None:
+                self.settings_status.setText("Settings saved. Stop and restart hosting to apply host-side changes.")
+            else:
+                self.settings_status.setText("Settings saved on this computer.")
+
+    def toggle_host(self, enabled: bool) -> None:
+        self._save_preferences()
         if enabled:
             try:
                 self.start_host()
@@ -801,12 +924,14 @@ class MainWindow(QMainWindow):
     def refresh_host_status(self) -> None:
         config = self.host_config
         if config is None:
+            self._refresh_overview()
             self.host_status.setText("Hosting is off")
             self.host_urls.setText("Enable hosting in Settings to share this computer.")
             self.pairing_code.setText("— — — — — — — — — — — —")
             self.host_id_label.setText("Host ID: —")
             self._clear_trusted_devices("Enable hosting to manage paired devices.")
             return
+        self._refresh_overview()
         self.host_status.setText("Host is running")
         urls = [f"http://127.0.0.1:{config.port}"]
         urls.extend(f"http://{address}:{config.port}" for address in _lan_addresses())
