@@ -44,10 +44,10 @@ class DeviceStore:
         except (OSError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"Could not read the Lumen device library: {exc}") from exc
         if not isinstance(payload, dict):
-            raise RuntimeError("The Lumen device library has an invalid format.")
+            raise TypeError("The Lumen device library has an invalid format.")
         entries = payload.get("devices", [])
         if not isinstance(entries, list):
-            raise RuntimeError("The Lumen device library contains an invalid devices list.")
+            raise TypeError("The Lumen device library contains an invalid devices list.")
         devices: list[SavedDevice] = []
         for item in entries:
             if not isinstance(item, dict):
@@ -88,7 +88,7 @@ class DeviceStore:
             raise ValueError("Give this computer a name.")
         try:
             parsed = urlsplit(address)
-            parsed.port
+            _ = parsed.port
         except ValueError as exc:
             raise ValueError("Enter a valid computer address, including a valid port.") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -179,7 +179,7 @@ def normalize_relay_url(value: str) -> str:
         return ""
     try:
         parsed = urlsplit(relay)
-        parsed.port
+        _ = parsed.port
     except ValueError as exc:
         raise ValueError("Enter a valid relay URL, including a valid port.") from exc
     if parsed.scheme.lower() not in {"http", "https", "ws", "wss"} or not parsed.hostname:
@@ -339,7 +339,7 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
     def list_devices() -> list[dict[str, Any]]:
         try:
             return [asdict(device) for device in devices.list()]
-        except RuntimeError as exc:
+        except (RuntimeError, TypeError) as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.post("/api/desktop/devices", status_code=201)
