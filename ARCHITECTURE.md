@@ -1,6 +1,6 @@
 # Lumen architecture
 
-## Desktop application (0.4.0)
+## Desktop application (0.3.1)
 
 - `desktop/`: Electron main process, isolated preload bridge and React + TypeScript renderer. This is the complete desktop workspace UI.
 - `lumen.desktop_service`: private loopback-only control-plane service launched by Electron. It owns the saved-computer library, settings, host lifecycle, media diagnostics and trusted-device administration.
@@ -26,7 +26,7 @@
 
 ## Native media-engine direction
 
-The 0.4.0 desktop rewrite does **not** claim a production C++ streaming engine. Replacing the working aiortc/WebRTC media path in the same release as a complete UI migration would make it too easy to ship a pretty shell with broken streaming.
+The 0.3.1 desktop rewrite does **not** claim a production C++ streaming engine. Replacing the working aiortc/WebRTC media path in the same release as a complete UI migration would make it too easy to ship a pretty shell with broken streaming.
 
 The next native-engine milestone should isolate platform capture, audio capture, H.264/AV1 encoding, ICE/DTLS-SRTP/RTP transport and OS input behind a versioned IPC interface. A C++ implementation should be built around FFmpeg plus a maintained WebRTC-compatible transport such as libdatachannel, with per-platform capture adapters. The React UI should only consume session state and media surfaces; it should not know which engine implementation is active.
 
