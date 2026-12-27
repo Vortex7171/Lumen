@@ -70,7 +70,7 @@ No Lumen account or public account service is required. The saved-computer list 
 
 **LAN:** Add the host's local URL. WebRTC media goes directly between the two computers; a relay is not needed.
 
-**Internet:** Use your own Lumen relay deployment with coturn. The rendezvous service handles device pairing and WebRTC negotiation. When `TURN_HOST` and `TURN_SHARED_SECRET` are configured, Lumen defaults to a TURN-only ICE route, so the media packets travel through the TURN server on your relay host. Video and audio remain end-to-end encrypted with WebRTC DTLS-SRTP. Set `FORCE_MEDIA_RELAY=0` to prefer a direct peer-to-peer path and use TURN only as fallback. The standalone `Lumen-Relay` executable is the rendezvous/signalling process; it needs a TURN service such as coturn alongside it to forward media.
+**Internet:** Use your own Lumen relay deployment with coturn. The rendezvous service handles device pairing and WebRTC negotiation. When `TURN_HOST` and `TURN_SHARED_SECRET` are configured, Lumen gathers direct ICE candidates first and uses TURN as a fallback by default. Set `FORCE_MEDIA_RELAY=1` to force internet media through the TURN server on your relay host. Video and audio remain end-to-end encrypted with WebRTC DTLS-SRTP. The standalone `Lumen-Relay` executable is the rendezvous/signalling process; it needs a TURN service such as coturn alongside it to forward media.
 
 There is no public Lumen relay service deployed by this repository. A public service needs an operator, public DNS, TLS, TURN bandwidth, monitoring and abuse controls.
 
