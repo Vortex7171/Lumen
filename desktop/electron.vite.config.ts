@@ -6,8 +6,18 @@ import react from "@vitejs/plugin-react";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
-  main: { plugins: [externalizeDepsPlugin()] },
-  preload: { plugins: [externalizeDepsPlugin()] },
+  main: {
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      lib: { formats: ["cjs"] }
+    }
+  },
+  preload: {
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      lib: { formats: ["cjs"] }
+    }
+  },
   renderer: {
     root: resolve(__dirname, "src/renderer"),
     plugins: [react()]
