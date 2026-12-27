@@ -1,4 +1,11 @@
-# Lumen 0.3.1
+# Lumen 0.3.2
+
+## Fixed
+
+- Stop bundling the Linux build machine's glibc system libraries in the PyInstaller sidecar. Linux builds now use an Ubuntu 22.04 baseline, and CI checks that `libmvec.so.1` is not embedded in the service archive.
+- Use the same Lumen connection-mark SVG in the desktop sidebar, the Windows `.ico`, the Linux PNG and the macOS `.icns` app icons.
+- Replace the decorative overview illustration and placeholder connection claims with a simpler device-first overview and accurate relay configuration status.
+- Keep the UI audio default consistent with the backend and show a clear startup error when the local service cannot launch.
 
 ## Fixed
 
