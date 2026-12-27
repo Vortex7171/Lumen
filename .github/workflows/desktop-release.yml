@@ -32,7 +32,7 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.4.0"
+        default: "0.3.1"
 
 permissions:
   contents: write
@@ -68,6 +68,11 @@ jobs:
           pyinstaller --clean --noconfirm relay.spec
           New-Item -ItemType Directory -Force desktop/resources/backend | Out-Null
           Copy-Item dist/Lumen-Service.exe desktop/resources/backend/Lumen-Service.exe
+      - name: Generate Windows app icon
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/resources | Out-Null
+          python -c "from PIL import Image; image=Image.open('lumen/static/icon-512.png').convert('RGBA'); image.save('desktop/resources/lumen.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
       - name: Build and package Electron application
         working-directory: desktop
         run: |
@@ -194,7 +199,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish Lumen 0.4.0
+    name: Publish Lumen 0.3.1
     if: github.event_name != 'pull_request'
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
@@ -210,7 +215,7 @@ jobs:
           if [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.4.0"
+            TAG="v0.3.1"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
