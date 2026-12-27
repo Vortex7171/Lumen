@@ -24,7 +24,7 @@ def test_force_media_relay_requires_turn_and_explicit_opt_in(monkeypatch):
 
 
 def test_external_turn_provider_credentials(monkeypatch):
-    monkeypatch.setenv("TURN_URLS", "turn:relay.example.test:443?transport=tcp,turns:relay.example.test:443?transport=tcp")
+    monkeypatch.setenv(\n        "TURN_URLS",\n        "turn:relay.example.test:443?transport=tcp,turns:relay.example.test:443?transport=tcp",\n    )
     monkeypatch.setenv("TURN_USERNAME", "temporary-user")
     monkeypatch.setenv("TURN_CREDENTIAL", "temporary-secret")
     monkeypatch.setenv("FORCE_MEDIA_RELAY", "1")
