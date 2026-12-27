@@ -145,7 +145,7 @@ class RelayConfig:
         turn_secret = os.getenv("TURN_SHARED_SECRET") or None
         force_media_relay = (
             bool(turn_urls and turn_secret)
-            and os.getenv("FORCE_MEDIA_RELAY", "1").lower() in {"1", "true", "yes"}
+            and os.getenv("FORCE_MEDIA_RELAY", "0").lower() in {"1", "true", "yes"}
         )
         return cls(
             stun_urls=stun,
