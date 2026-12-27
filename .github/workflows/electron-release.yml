@@ -52,7 +52,7 @@ jobs:
           - os: ubuntu-latest
             platform: linux-x64
             target: --linux tar.gz
-          - os: macos-14
+          - os: macos-15
             platform: macos-arm64
             target: --mac zip
           - os: macos-15-intel
