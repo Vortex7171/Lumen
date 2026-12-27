@@ -4,7 +4,7 @@
 
 Lumen is designed to feel simple: save your computers once, connect directly over your LAN, and use your self-hosted rendezvous plus TURN media-relay stack for internet connections.
 
-## What's new in 0.3.0 preview
+## What's new in 0.3.0
 
 - Native desktop shell with a saved-computer library, connection screen and host settings.
 - Embedded WebRTC viewer using Qt WebEngine.
@@ -18,7 +18,7 @@ Lumen is designed to feel simple: save your computers once, connect directly ove
 - Standalone Windows and Linux rendezvous executables, plus a Docker deployment that includes coturn for media relay.
 - Windows, Linux, macOS Apple Silicon and macOS Intel desktop build jobs.
 
-This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture are newly added and need real-device testing across drivers and operating systems. This is a test preview, not a feature-complete replacement for Moonlight or Parsec.
+This is an early release, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture still need real-device testing across drivers and operating systems.
 
 ## Included in 0.3.0
 
@@ -44,7 +44,7 @@ Open [Lumen Releases](https://github.com/Vortex7171/Lumen/releases).
 | `Lumen-relay-windows-x86_64.zip` | Standalone Windows signalling relay |
 | `Lumen-relay-linux-x86_64.tar.gz` | Standalone Linux signalling relay |
 
-The first macOS packages are unsigned development previews. The native app requires macOS Screen Recording permission when hosting.
+The first macOS packages are unsigned development previews. The macOS app requires Screen Recording permission when hosting.
 
 ## First run
 
