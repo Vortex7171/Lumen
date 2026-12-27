@@ -33,6 +33,10 @@ on:
         description: Release version without the v prefix
         required: false
         default: "0.4.1"
+      skip_mac:
+        description: Publish without the macOS builds (for when GitHub has no Mac runners free)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -152,6 +156,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: ${{ !inputs.skip_mac }}
     name: macOS desktop (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -213,7 +218,7 @@ jobs:
 
   publish:
     name: Publish Lumen
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' }}
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
