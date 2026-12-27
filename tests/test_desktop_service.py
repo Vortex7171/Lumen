@@ -85,3 +85,55 @@ def test_host_starts_stopped_and_trust_requires_running_host(tmp_path):
         assert client.get("/api/desktop/host").json()["running"] is False
         response = client.delete("/api/desktop/host/trusted/device-123456")
         assert response.status_code == 400
+
+
+
+def test_malformed_device_library_returns_clear_error(tmp_path):
+    (tmp_path / "devices.json").write_text(
+        '{"version": 1, "devices": {}}',
+        encoding="utf-8",
+    )
+    with client_for(tmp_path) as client:
+        response = client.get("/api/desktop/devices")
+        assert response.status_code == 500
+        assert "invalid devices list" in response.json()["detail"]
+
+
+def test_relay_urls_reject_credentials_invalid_ports_and_fragments(tmp_path):
+    with client_for(tmp_path) as client:
+        payload = {
+            "host_port": 47822,
+            "relay_url": "https://user:secret@relay.example.com",
+            "allow_input": False,
+            "capture_audio": False,
+            "video_encoder": "auto",
+            "max_width": 1920,
+        }
+        for invalid in (
+            payload["relay_url"],
+            "https://relay.example.com:not-a-port",
+            "https://relay.example.com/#unexpected",
+            "https:///missing-host",
+        ):
+            response = client.put(
+                "/api/desktop/settings",
+                json=dict(payload, relay_url=invalid),
+            )
+            assert response.status_code == 400
+
+        valid = client.put(
+            "/api/desktop/settings",
+            json=dict(payload, relay_url="wss://relay.example.com/"),
+        )
+        assert valid.status_code == 200
+        assert valid.json()["relay_url"] == "wss://relay.example.com"
+
+
+def test_audio_default_is_consistent_and_health_reports_package_version(tmp_path):
+    from lumen import __version__
+
+    with client_for(tmp_path) as client:
+        settings = client.get("/api/desktop/settings").json()
+        health = client.get("/api/desktop/health").json()
+    assert settings["capture_audio"] is False
+    assert health["version"] == __version__
