@@ -2,7 +2,7 @@
 
 ## Added
 
-- A Home overview with saved-device count, host status, recent connection, and direct navigation to adding devices, the device library, and host setup.
+- A Home overview with saved-device count, host status, last-opened device, and direct navigation to adding devices, the device library, and host setup.
 - Persistent settings updates for host port, relay URL, remote input permission, audio capture and encoder preference.
 - An original Lumen SVG brand mark, desktop window icon, web favicon, PWA icons, PNG sizes from 16×16 through 512×512, and a Windows ICO for packaged builds.
 - A Linux desktop entry and per-user installer script.
