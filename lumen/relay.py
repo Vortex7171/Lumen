@@ -17,7 +17,14 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import RelayConfig
 from .ice import ice_server_payload
-from .security import code_digest, normalize_code, valid_access_code, valid_host_id, new_peer_id, secure_equal
+from .security import (
+    code_digest,
+    new_peer_id,
+    normalize_code,
+    secure_equal,
+    valid_access_code,
+    valid_host_id,
+)
 from .trust import valid_device_id
 
 logger = logging.getLogger("lumen.relay")
@@ -166,10 +173,10 @@ class RelayRuntime:
                     await self.disconnect_client(peer_id, client)
         except WebSocketDisconnect:
             pass
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with suppress(Exception):
                 await websocket.close(code=1008)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - keep malformed peer traffic from terminating the relay
             logger.info("Host websocket ended: %s", exc)
         finally:
             if entry:

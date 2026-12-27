@@ -1,3 +1,4 @@
+# ruff: noqa: I001
 import time
 
 from fastapi.testclient import TestClient
@@ -38,8 +39,7 @@ def test_health_and_static_client_are_served():
 
 def test_host_and_client_exchange_offer_answer_messages():
     app = create_relay_app(relay_config())
-    with TestClient(app) as client:
-        with client.websocket_connect("/v1/signal/host") as host:
+    with TestClient(app) as client, client.websocket_connect("/v1/signal/host") as host:
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json() == {"type": "registered", "host_id": HOST_ID}
             with client.websocket_connect("/v1/signal/client") as viewer:
@@ -76,8 +76,7 @@ def test_host_and_client_exchange_offer_answer_messages():
 
 
 def test_wrong_access_code_is_rejected():
-    with TestClient(create_relay_app(relay_config())) as client:
-        with client.websocket_connect("/v1/signal/host") as host:
+    with TestClient(create_relay_app(relay_config())) as client, client.websocket_connect("/v1/signal/host") as host:
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json()["type"] == "registered"
             with client.websocket_connect("/v1/signal/client") as viewer:
@@ -107,8 +106,7 @@ def test_turn_media_relay_can_be_forced_for_internet_sessions():
     from dataclasses import replace
 
     config = replace(relay_config(), force_media_relay=True)
-    with TestClient(create_relay_app(config)) as client:
-        with client.websocket_connect("/v1/signal/host") as host:
+    with TestClient(create_relay_app(config)) as client, client.websocket_connect("/v1/signal/host") as host:
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json()["type"] == "registered"
             with client.websocket_connect("/v1/signal/client") as viewer:
