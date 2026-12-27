@@ -1,7 +1,10 @@
+# ruff: noqa: I001
+import time
+
 from fastapi.testclient import TestClient
 
 from lumen.config import RelayConfig
-from lumen.relay import create_relay_app
+from lumen.relay import RelayRuntime, create_relay_app
 
 
 CODE = "ABCD-EFGH-JKLM"
@@ -24,14 +27,19 @@ def test_health_and_static_client_are_served():
     with TestClient(create_relay_app(relay_config())) as client:
         response = client.get("/api/health")
         assert response.status_code == 200
-        assert response.json() == {"ok": True, "online_hosts": 0, "active_sessions": 0}
+        health = response.json()
+        assert health["ok"] is True
+        assert health["online_hosts"] == 0
+        assert health["active_sessions"] == 0
+        assert health["turn_available"] is True
+        assert health["media_policy"] == "direct-first"
+        assert health["stun_servers"] == 1
         assert "Lumen" in client.get("/").text
 
 
 def test_host_and_client_exchange_offer_answer_messages():
     app = create_relay_app(relay_config())
-    with TestClient(app) as client:
-        with client.websocket_connect("/v1/signal/host") as host:
+    with TestClient(app) as client, client.websocket_connect("/v1/signal/host") as host:
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json() == {"type": "registered", "host_id": HOST_ID}
             with client.websocket_connect("/v1/signal/client") as viewer:
@@ -68,8 +76,7 @@ def test_host_and_client_exchange_offer_answer_messages():
 
 
 def test_wrong_access_code_is_rejected():
-    with TestClient(create_relay_app(relay_config())) as client:
-        with client.websocket_connect("/v1/signal/host") as host:
+    with TestClient(create_relay_app(relay_config())) as client, client.websocket_connect("/v1/signal/host") as host:
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json()["type"] == "registered"
             with client.websocket_connect("/v1/signal/client") as viewer:
@@ -99,8 +106,7 @@ def test_turn_media_relay_can_be_forced_for_internet_sessions():
     from dataclasses import replace
 
     config = replace(relay_config(), force_media_relay=True)
-    with TestClient(create_relay_app(config)) as client:
-        with client.websocket_connect("/v1/signal/host") as host:
+    with TestClient(create_relay_app(config)) as client, client.websocket_connect("/v1/signal/host") as host:
             host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
             assert host.receive_json()["type"] == "registered"
             with client.websocket_connect("/v1/signal/client") as viewer:
@@ -120,3 +126,19 @@ def test_turn_media_relay_can_be_forced_for_internet_sessions():
                     for url in (server["urls"] if isinstance(server["urls"], list) else [server["urls"]])
                 )
                 assert host.receive_json()["type"] == "peer_joined"
+
+
+
+def test_failed_join_rate_limit_table_discards_expired_addresses():
+    runtime = RelayRuntime(relay_config())
+    now = time.monotonic()
+    runtime.failed_joins = {
+        f"expired-{index}": [now - 120]
+        for index in range(2050)
+    }
+    runtime.failed_joins["recent"] = [now - 5]
+
+    assert runtime._allowed_join_attempt("new-address") is True
+    assert "recent" in runtime.failed_joins
+    assert "expired-0" not in runtime.failed_joins
+    assert len(runtime.failed_joins) <= 3

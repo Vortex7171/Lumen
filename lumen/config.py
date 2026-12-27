@@ -126,6 +126,8 @@ class RelayConfig:
     turn_urls: tuple[str, ...]
     turn_realm: str
     turn_shared_secret: str | None
+    external_turn_username: str | None = None
+    external_turn_credential: str | None = None
     turn_ttl: int = 3600
     max_hosts: int = 10000
     max_message_bytes: int = 256 * 1024
@@ -133,25 +135,40 @@ class RelayConfig:
 
     @classmethod
     def from_env(cls) -> RelayConfig:
-        stun = tuple(x.strip() for x in os.getenv("STUN_URLS", "stun:stun.l.google.com:19302").split(",") if x.strip())
+        stun = tuple(
+            x.strip()
+            for x in os.getenv(
+                "STUN_URLS",
+                "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302",
+            ).split(",")
+            if x.strip()
+        )
         turn_host = os.getenv("TURN_HOST", "").strip()
         turn_port = os.getenv("TURN_PORT", "3478")
-        turn_urls: tuple[str, ...] = ()
-        if turn_host:
+        configured_turn_urls = os.getenv("TURN_URLS", "").strip()
+        turn_urls: tuple[str, ...] = tuple(
+            x.strip() for x in configured_turn_urls.split(",") if x.strip()
+        )
+        if not turn_urls and turn_host:
             turn_urls = (
                 f"turn:{turn_host}:{turn_port}?transport=udp",
                 f"turn:{turn_host}:{turn_port}?transport=tcp",
             )
         turn_secret = os.getenv("TURN_SHARED_SECRET") or None
+        external_turn_username = os.getenv("TURN_USERNAME") or None
+        external_turn_credential = os.getenv("TURN_CREDENTIAL") or None
+        has_turn_auth = bool(turn_secret or (external_turn_username and external_turn_credential))
         force_media_relay = (
-            bool(turn_urls and turn_secret)
-            and os.getenv("FORCE_MEDIA_RELAY", "1").lower() in {"1", "true", "yes"}
+            bool(turn_urls and has_turn_auth)
+            and os.getenv("FORCE_MEDIA_RELAY", "0").lower() in {"1", "true", "yes"}
         )
         return cls(
             stun_urls=stun,
             turn_urls=turn_urls,
             turn_realm=os.getenv("TURN_REALM", "lumen"),
             turn_shared_secret=turn_secret,
+            external_turn_username=external_turn_username,
+            external_turn_credential=external_turn_credential,
             turn_ttl=max(300, int(os.getenv("TURN_CREDENTIAL_TTL", "3600"))),
             max_hosts=max(1, int(os.getenv("MAX_HOSTS", "10000"))),
             max_message_bytes=max(4096, int(os.getenv("MAX_SIGNAL_MESSAGE_BYTES", str(256 * 1024)))),

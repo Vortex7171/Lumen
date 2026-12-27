@@ -3,6 +3,7 @@ name: Lumen desktop and relay releases
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "lumen/**"
       - "run_desktop.py"
@@ -32,7 +33,7 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.3.0-preview.1"
+        default: "0.3.0"
 
 permissions:
   contents: write
@@ -179,7 +180,7 @@ jobs:
           elif [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.3.0-preview.1"
+            TAG="v0.3.0"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -26,23 +27,34 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def _lan_addresses() -> list[str]:
+    """Return usable local IPv4 and IPv6 addresses."""
     found: set[str] = set()
     try:
-        for item in socket.getaddrinfo(socket.gethostname(), None, family=socket.AF_INET):
-            ip = item[4][0]
-            if not ip.startswith("127."):
+        for item in socket.getaddrinfo(socket.gethostname(), None, family=socket.AF_UNSPEC):
+            ip = item[4][0].split("%", 1)[0]
+            address = ipaddress.ip_address(ip)
+            if not address.is_loopback and not address.is_link_local and not address.is_unspecified:
                 found.add(ip)
     except OSError:
         pass
-    # A UDP socket reveals the preferred outbound interface without sending any packet.
-    with suppress(OSError):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.connect(("192.0.2.1", 9))
-        ip = sock.getsockname()[0]
-        if not ip.startswith("127."):
-            found.add(ip)
-        sock.close()
-    return sorted(found)
+    for family, target in (
+        (socket.AF_INET, ("192.0.2.1", 9)),
+        (socket.AF_INET6, ("2001:db8::1", 9, 0, 0)),
+    ):
+        with suppress(OSError):
+            sock = socket.socket(family, socket.SOCK_DGRAM)
+            sock.connect(target)
+            ip = sock.getsockname()[0].split("%", 1)[0]
+            address = ipaddress.ip_address(ip)
+            if not address.is_loopback and not address.is_link_local and not address.is_unspecified:
+                found.add(ip)
+            sock.close()
+    return sorted(found, key=lambda value: (ipaddress.ip_address(value).version, value))
+
+
+def _address_url(address: str, port: int) -> str:
+    host = f"[{address}]" if ipaddress.ip_address(address).version == 6 else address
+    return f"http://{host}:{port}"
 
 
 def _ws_url(base: str, role: str, host_id: str) -> str:
@@ -361,6 +373,8 @@ def create_host_app(
             "relay_enabled": bool(config.relay_url),
             "allow_input": config.allow_input,
             "addresses": _lan_addresses(),
+            "urls": [_address_url(address, config.port) for address in _lan_addresses()],
+            "ipv6_available": any(ipaddress.ip_address(address).version == 6 for address in _lan_addresses()),
             "port": config.port,
             "version": __version__,
         }
@@ -442,7 +456,7 @@ def run_host(config: HostConfig | None = None) -> None:
     print(f"  Access code:{config.access_code}")
     print(f"  Local URL:  http://127.0.0.1:{config.port}")
     for address in _lan_addresses():
-        print(f"  LAN URL:    http://{address}:{config.port}")
+        print(f"  LAN URL:    {_address_url(address, config.port)}")
     print(f"  Remote:     {'enabled' if config.relay_url else 'not configured'}")
     print(f"  Input:      {'enabled' if config.allow_input else 'disabled (view only)'}")
     print("\nKeep the access code private. Press Ctrl+C to stop.\n")

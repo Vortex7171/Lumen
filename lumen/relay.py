@@ -17,7 +17,14 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import RelayConfig
 from .ice import ice_server_payload
-from .security import code_digest, normalize_code, valid_access_code, valid_host_id, new_peer_id, secure_equal
+from .security import (
+    code_digest,
+    new_peer_id,
+    normalize_code,
+    secure_equal,
+    valid_access_code,
+    valid_host_id,
+)
 from .trust import valid_device_id
 
 logger = logging.getLogger("lumen.relay")
@@ -67,6 +74,14 @@ class RelayRuntime:
 
     def _allowed_join_attempt(self, address: str) -> bool:
         now = time.monotonic()
+        # Expire address buckets periodically so random source addresses cannot
+        # grow this in-memory rate-limit table without bound.
+        if len(self.failed_joins) > 2048:
+            self.failed_joins = {
+                key: [stamp for stamp in stamps if now - stamp < 60]
+                for key, stamps in self.failed_joins.items()
+                if any(now - stamp < 60 for stamp in stamps)
+            }
         attempts = [stamp for stamp in self.failed_joins.get(address, []) if now - stamp < 60]
         self.failed_joins[address] = attempts
         return len(attempts) < 12
@@ -158,10 +173,10 @@ class RelayRuntime:
                     await self.disconnect_client(peer_id, client)
         except WebSocketDisconnect:
             pass
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with suppress(Exception):
                 await websocket.close(code=1008)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - keep malformed peer traffic from terminating the relay
             logger.info("Host websocket ended: %s", exc)
         finally:
             if entry:
@@ -271,10 +286,10 @@ class RelayRuntime:
                     break
         except WebSocketDisconnect:
             pass
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with suppress(Exception):
                 await websocket.close(code=1008)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - keep malformed peer traffic from terminating the relay
             logger.info("Client websocket ended: %s", exc)
         finally:
             if entry:
@@ -299,7 +314,21 @@ def create_relay_app(config: RelayConfig | None = None) -> FastAPI:
     @app.get("/api/health")
     async def health():
         async with runtime.lock:
-            return {"ok": True, "online_hosts": len(runtime.hosts), "active_sessions": len(runtime.clients)}
+            turn_available = bool(
+                runtime.config.turn_urls
+                and (
+                    runtime.config.turn_shared_secret
+                    or (runtime.config.external_turn_username and runtime.config.external_turn_credential)
+                )
+            )
+            return {
+                "ok": True,
+                "online_hosts": len(runtime.hosts),
+                "active_sessions": len(runtime.clients),
+                "turn_available": turn_available,
+                "media_policy": "turn-only" if runtime.config.force_media_relay and turn_available else "direct-first",
+                "stun_servers": len(runtime.config.stun_urls),
+            }
 
     @app.get("/api/hosts/{host_id}")
     async def host_status(host_id: str):

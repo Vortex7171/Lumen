@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Lumen
+GenericName=Remote Desktop
+Comment=Low-latency remote desktop streaming
+Exec=lumen-desktop
+Icon=lumen
+Terminal=false
+StartupNotify=true
+StartupWMClass=Lumen
+Categories=Network;RemoteAccess;Utility;
+Keywords=remote;desktop;streaming;screen;

@@ -24,6 +24,9 @@
   let inputAvailable = false;
   let remoteStream = null;
   let forceMediaRelay = false;
+  let currentDirect = false;
+  let reconnectAttempts = 0;
+  let reconnectTimer = null;
   let statsTimer = null;
   let lastBytes = 0;
   let lastStatsAt = 0;
@@ -103,7 +106,10 @@
     statsTimer = null;
   }
 
-  async function disconnect() {
+  async function disconnect({ preserveRetry = false } = {}) {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    if (!preserveRetry) reconnectAttempts = 0;
     stopStats();
     try { socket?.send(JSON.stringify({ type: 'close' })); } catch (_) {}
     try { socket?.close(); } catch (_) {}
@@ -157,15 +163,36 @@
         const mbps = lastStatsAt ? ((bytes - lastBytes) * 8 / Math.max(1, now - lastStatsAt) / 1000).toFixed(1) : '—';
         lastStatsAt = now;
         lastBytes = bytes;
-        const fps = inbound?.framesPerSecond ? `${Math.round(inbound.framesPerSecond)} fps` : '— fps';
-        const rtt = pair?.currentRoundTripTime ? `${Math.round(pair.currentRoundTripTime * 1000)} ms` : '— ms';
+        const fps = Number.isFinite(inbound?.framesPerSecond) ? `${Math.round(inbound.framesPerSecond)} fps` : '—';
+        const rtt = Number.isFinite(pair?.currentRoundTripTime) ? `${Math.round(pair.currentRoundTripTime * 1000)} ms` : '—';
+        const jitter = Number.isFinite(inbound?.jitter) ? `${(inbound.jitter * 1000).toFixed(1)} ms` : '—';
+        const packetTotal = (inbound?.packetsReceived || 0) + (inbound?.packetsLost || 0);
+        const packetLoss = packetTotal > 0
+          ? `${((inbound.packetsLost || 0) / packetTotal * 100).toFixed(2)}%`
+          : '—';
+        const decodeTime = inbound?.framesDecoded > 0 && Number.isFinite(inbound?.totalDecodeTime)
+          ? `${(inbound.totalDecodeTime / inbound.framesDecoded * 1000).toFixed(1)} ms`
+          : '—';
+        const resolution = inbound?.frameWidth && inbound?.frameHeight
+          ? `${inbound.frameWidth} × ${inbound.frameHeight}`
+          : '—';
         const localCandidate = pair ? candidates.get(pair.localCandidateId) : null;
         const remoteCandidate = pair ? candidates.get(pair.remoteCandidateId) : null;
         const viaTurn = localCandidate?.candidateType === 'relay' || remoteCandidate?.candidateType === 'relay';
         if (!localHost && pc.connectionState === 'connected') {
           $('stream-route').textContent = routeLabel(viaTurn ? 'Relayed through TURN' : 'Direct WebRTC path');
         }
-        $('stats-panel').innerHTML = `${fps}<br>${mbps} Mbps<br>${rtt} RTT<br>${viaTurn ? 'TURN relay' : 'Direct path'}<br>${pc.connectionState}`;
+        $('stats-panel').textContent = [
+          `FPS       ${fps}`,
+          `Bitrate   ${mbps} Mbps`,
+          `RTT       ${rtt}`,
+          `Jitter    ${jitter}`,
+          `Loss      ${packetLoss}`,
+          `Decode    ${decodeTime}`,
+          `Video     ${resolution}`,
+          `Route     ${viaTurn ? 'TURN relay' : 'Direct'}`,
+          `State     ${pc.connectionState}`,
+        ].join('\n');
       } catch (_) {}
     }, 1000);
   }
@@ -241,10 +268,24 @@
         if (event.channel.label === 'input') inputChannel = event.channel;
       };
       pc.onconnectionstatechange = () => {
-        status.textContent = pc?.connectionState === 'connected' ? 'Streaming' : `Connection ${pc?.connectionState || 'closed'}`;
-        if (pc?.connectionState === 'failed') showError(forceMediaRelay
-          ? 'The TURN media relay could not establish a path. Check that TURN ports and the external IP are configured.'
-          : 'The connection failed. Check the network and confirm that a TURN media relay is configured for internet access.');
+        const connectionState = pc?.connectionState || 'closed';
+        status.textContent = connectionState === 'connected' ? 'Streaming' : `Connection ${connectionState}`;
+        if (connectionState === 'connected') {
+          reconnectAttempts = 0;
+          $('stream-route').textContent = routeLabel(forceMediaRelay ? 'Relayed through TURN' : 'WebRTC path connected');
+        } else if (connectionState === 'failed') {
+          if (reconnectAttempts < 1 && socket && socket.readyState < WebSocket.CLOSING) {
+            reconnectAttempts += 1;
+            status.textContent = 'Connection lost · retrying once…';
+            reconnectTimer = setTimeout(() => {
+              if (!stream.classList.contains('hidden')) connect({ direct: currentDirect, retry: true });
+            }, 1500);
+          } else {
+            showError(forceMediaRelay
+              ? 'The TURN media relay could not establish a path. Check that TURN ports and the external address are configured.'
+              : 'The direct connection failed. Check UDP connectivity and make sure your VPS TURN relay is running.');
+          }
+        }
       };
       await pc.setRemoteDescription({ type: message.sdp_type || 'offer', sdp: message.sdp });
       const answer = await pc.createAnswer();
@@ -256,7 +297,11 @@
     }
   }
 
-  async function connect({ direct = false } = {}) {
+  async function connect({ direct = false, retry = false } = {}) {
+    if (!retry) {
+      currentDirect = direct;
+      reconnectAttempts = 0;
+    }
     const hostId = direct ? localHostId : hostInput.value.trim().toLowerCase();
     const savedToken = getToken(hostId);
     if (!savedToken && !codeInput.value.trim()) {
@@ -266,7 +311,7 @@
       codeInput.focus();
       return;
     }
-    if (socket || pc) await disconnect();
+    if (socket || pc) await disconnect({ preserveRetry: retry });
     streamError.classList.add('hidden');
     window.__joinedIceServers = [];
     inputAvailable = false;
