@@ -133,7 +133,14 @@ class RelayConfig:
 
     @classmethod
     def from_env(cls) -> RelayConfig:
-        stun = tuple(x.strip() for x in os.getenv("STUN_URLS", "stun:stun.l.google.com:19302").split(",") if x.strip())
+        stun = tuple(
+            x.strip()
+            for x in os.getenv(
+                "STUN_URLS",
+                "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302",
+            ).split(",")
+            if x.strip()
+        )
         turn_host = os.getenv("TURN_HOST", "").strip()
         turn_port = os.getenv("TURN_PORT", "3478")
         turn_urls: tuple[str, ...] = ()
@@ -143,6 +150,8 @@ class RelayConfig:
                 f"turn:{turn_host}:{turn_port}?transport=tcp",
             )
         turn_secret = os.getenv("TURN_SHARED_SECRET") or None
+        external_turn_username = os.getenv("TURN_USERNAME") or None
+        external_turn_credential = os.getenv("TURN_CREDENTIAL") or None
         force_media_relay = (
             bool(turn_urls and turn_secret)
             and os.getenv("FORCE_MEDIA_RELAY", "0").lower() in {"1", "true", "yes"}
