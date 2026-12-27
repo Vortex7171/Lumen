@@ -126,6 +126,8 @@ class RelayConfig:
     turn_urls: tuple[str, ...]
     turn_realm: str
     turn_shared_secret: str | None
+    external_turn_username: str | None = None
+    external_turn_credential: str | None = None
     turn_ttl: int = 3600
     max_hosts: int = 10000
     max_message_bytes: int = 256 * 1024
@@ -143,8 +145,9 @@ class RelayConfig:
         )
         turn_host = os.getenv("TURN_HOST", "").strip()
         turn_port = os.getenv("TURN_PORT", "3478")
-        turn_urls: tuple[str, ...] = ()
-        if turn_host:
+        configured_turn_urls = os.getenv("TURN_URLS", "").strip()
+        turn_urls: tuple[str, ...] = tuple(x.strip() for x in configured_turn_urls.split(",") if x.strip())
+        if not turn_urls and turn_host:
             turn_urls = (
                 f"turn:{turn_host}:{turn_port}?transport=udp",
                 f"turn:{turn_host}:{turn_port}?transport=tcp",
