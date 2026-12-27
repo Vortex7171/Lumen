@@ -22,7 +22,7 @@ This is an early engineering preview, not yet a feature-equivalent replacement f
 
 ## Current development branch improvements
 
-The unreleased `feature/lumen-product-polish` branch adds a Home overview, clearer Home/Devices/Host/Settings navigation, automatically persisted host preferences, and a recent-connection summary. It also introduces the Lumen SVG brand mark, PNG icon sizes from 16×16 through 512×512, a Windows ICO, a Linux desktop-entry installer, and a branded PWA manifest.
+The unreleased `feature/lumen-product-polish` branch adds a Home overview, clearer Home/Devices/Host/Settings navigation, automatically persisted host preferences, and a last-opened-device summary. It also introduces the Lumen SVG brand mark, PNG icon sizes from 16×16 through 512×512, a Windows ICO, a Linux desktop-entry installer, and a branded PWA manifest.
 
 The streaming diagnostics overlay now reports FPS, received bitrate, round-trip time, jitter, packet loss, average decode time, frame dimensions, selected route and connection state. Internet ICE now prefers a direct peer-to-peer path and keeps TURN available as fallback; set `FORCE_MEDIA_RELAY=1` to require TURN.
 
