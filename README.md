@@ -1,10 +1,10 @@
-# Lumen 0.4.0
+# Lumen 0.3.1
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
 Lumen is designed around a clean desktop library: save your computers once, connect directly over your LAN, and use your own rendezvous service plus TURN media-relay stack for internet connections.
 
-## What's new in 0.4.0
+## What's new in 0.3.1
 
 - Complete desktop UI rebuild using **Electron + React + TypeScript**.
 - New workspace with Overview, Computers, Host settings and Preferences.
@@ -24,7 +24,7 @@ Lumen is designed around a clean desktop library: save your computers once, conn
 | Streaming (current) | WebRTC, aiortc, browser WebRTC client, FFmpeg | Screen/audio capture, encoding, ICE connectivity, encrypted media and input channel |
 | Native engine (next milestone) | C++ planned | Platform capture, low-latency media pipeline and native input behind a versioned IPC boundary |
 
-**Important:** Lumen 0.4.0 is a real Electron/React desktop rebuild, but the production streaming path is still the existing WebRTC/aiortc implementation. This release does not claim a finished C++ streaming engine. Replacing capture and transport safely is a separate milestone described in [native/README.md](native/README.md).
+**Important:** Lumen 0.3.1 is a real Electron/React desktop rebuild, but the production streaming path is still the existing WebRTC/aiortc implementation. This release does not claim a finished C++ streaming engine. Replacing capture and transport safely is a separate milestone described in [native/README.md](native/README.md).
 
 ## Features
 
@@ -43,21 +43,21 @@ This is an early release, not yet a feature-equivalent replacement for Parsec or
 
 Open [Lumen Releases](https://github.com/Vortex7171/Lumen/releases).
 
-The 0.4.0 release packages the Electron desktop app for supported platforms and standalone signalling relay executables.
+The 0.3.1 release packages the Electron desktop app for supported platforms and standalone signalling relay executables.
 
 ## First run
 
 ### Windows
 
-Extract the matching `Lumen-0.4.0-win-x64.zip` package and launch `Lumen.exe`.
+Extract the matching `Lumen-0.3.1-win-x64.zip` package and launch `Lumen.exe`.
 
 ### Linux
 
-Extract the matching `Lumen-0.4.0-linux-x64.tar.gz` package and launch Lumen from the extracted directory.
+Extract the matching `Lumen-0.3.1-linux-x64.tar.gz` package and launch Lumen from the extracted directory.
 
 ### macOS
 
-Extract the matching `Lumen-0.4.0-mac-arm64.zip` or `Lumen-0.4.0-mac-x64.zip` package and open `Lumen.app`. The preview packages may be unsigned and macOS may ask you to approve the app.
+Extract the matching `Lumen-0.3.1-mac-arm64.zip` or `Lumen-0.3.1-mac-x64.zip` package and open `Lumen.app`. The preview packages may be unsigned and macOS may ask you to approve the app.
 
 ## Add and connect to a computer
 
