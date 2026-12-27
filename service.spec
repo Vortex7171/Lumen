@@ -1,0 +1,64 @@
+# Build the small local control-plane service bundled inside the Electron app.
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+datas = [("lumen/static", "lumen/static")]
+binaries = []
+hiddenimports = []
+for package in (
+    "aiortc",
+    "av",
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "websockets",
+    "soundcard",
+    "imageio_ffmpeg",
+    "cryptography",
+):
+    try:
+        package_datas, package_bins, package_hidden = collect_all(package)
+    except Exception:
+        continue
+    datas += package_datas
+    binaries += package_bins
+    hiddenimports += package_hidden
+    hiddenimports += collect_submodules(package)
+
+hiddenimports += [
+    "uvicorn.logging",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets.auto",
+    "aiortc.codecs.h264",
+    "aiortc.codecs.vpx",
+    "aiortc.rtcdtlstransport",
+    "cryptography.hazmat.bindings._rust",
+]
+
+analysis = Analysis(
+    ["run_desktop_service.py"],
+    pathex=["."],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib", "notebook", "PySide6", "PyQt6"],
+    noarchive=False,
+    optimize=1,
+)
+pyz = PYZ(analysis.pure)
+exe = EXE(
+    pyz,
+    analysis.scripts,
+    analysis.binaries,
+    analysis.datas,
+    [],
+    name="Lumen-Service",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+)

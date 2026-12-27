@@ -1,24 +1,26 @@
-# Lumen 0.3.0
+# Lumen 0.4.0
 
 ## Added
 
-- Home overview, refreshed navigation, saved-device summary and persisted host preferences.
-- Original Lumen SVG/PNG/ICO brand assets and Linux desktop launcher installer.
-- WebRTC diagnostics for FPS, bitrate, RTT, jitter, packet loss, decode time, resolution and selected route.
-- IPv4/IPv6 interface discovery and address display for local hosting.
-- Direct-first ICE configuration using STUN discovery and WebRTC UDP connectivity checks, with coturn TURN fallback.
-- Configurable TURN URLs and provider-issued credentials, while keeping the recommended configuration self-hosted on the operator's VPS.
-- Relay health reporting for online hosts, active sessions, TURN readiness, STUN server count and media policy.
-- Bounded cleanup for the failed-pairing rate-limit table.
-- A single automatic reconnect attempt when a WebRTC session enters the failed state.
-- One-command VPS bootstrap that generates strong secrets and deploys Lumen signalling, Caddy HTTPS and coturn.
+- Rebuilt the complete desktop workspace with Electron, React and TypeScript.
+- New premium dark desktop interface with overview, saved computer library, search, add/remove flows, host controls and preferences.
+- Secure Electron preload bridge with context isolation and no renderer Node.js access.
+- Private Python desktop service on loopback, authenticated with a per-launch random token.
+- Saved-device management, host lifecycle, pairing-code/Host ID display, trusted-device revocation and media capability checks exposed to the desktop UI.
+- Dedicated isolated remote-session windows with a streamlined connection and streaming interface.
+- Cross-platform Electron package workflow for Windows, Linux and macOS.
 
 ## Changed
 
-- The VPS deployment uses coturn on the host network, avoiding Docker bridge address translation for media relay and allowing the host's IPv4/IPv6 interfaces to be used.
-- Media connectivity is direct-first by default. TURN only carries media when ICE cannot establish a direct path, unless the operator explicitly selects TURN-only mode.
-- Removed references to a public free TURN relay from the recommended deployment instructions. Public STUN remains configured only for mapped-address discovery.
+- The former PySide6/Qt WebEngine application is replaced as the main desktop UI.
+- Pairing, configuration, device management and host lifecycle remain in Python.
+- The existing WebRTC viewer and aiortc capture/encode path remain the streaming implementation for compatibility while the native engine is developed separately.
 
-## Limitations
+## Streaming-engine status
 
-This release remains an early cross-platform release. It does not yet include adaptive bitrate/resolution control, microphone passthrough, virtual displays, multiple concurrent viewers, AV1/HDR, automatic LAN discovery/UPnP or a custom QUIC transport. Host capture, hardware encoding and input availability still depend on local OS, driver and permission support. Real-world streaming should be tested across the networks and devices that will be used.
+This release does not claim that a C++ media engine is complete. A native C++ engine boundary and readiness plan are documented in `native/README.md`. The next milestone is to replace capture/encoding/transport behind a versioned IPC contract only after LAN, direct internet and TURN end-to-end tests pass.
+
+## Notes
+
+- Install the packaged app normally. Developers can run the Python control plane and Electron renderer from source; see README.md.
+- Remote keyboard and mouse input remains disabled by default and must be explicitly enabled by the host.

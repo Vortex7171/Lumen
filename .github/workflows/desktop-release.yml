@@ -1,14 +1,13 @@
-name: Lumen desktop and relay releases
+name: Lumen Electron desktop releases
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
+      - "desktop/**"
       - "lumen/**"
-      - "run_desktop.py"
-      - "run_relay.py"
-      - "desktop.spec"
+      - "run_desktop_service.py"
+      - "service.spec"
       - "relay.spec"
       - "pyproject.toml"
       - "tests/**"
@@ -18,10 +17,10 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "desktop/**"
       - "lumen/**"
-      - "run_desktop.py"
-      - "run_relay.py"
-      - "desktop.spec"
+      - "run_desktop_service.py"
+      - "service.spec"
       - "relay.spec"
       - "pyproject.toml"
       - "tests/**"
@@ -33,18 +32,18 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.3.0"
+        default: "0.4.0"
 
 permissions:
   contents: write
 
 concurrency:
-  group: lumen-desktop-release-${{ github.run_id }}
+  group: lumen-electron-release-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
   build-windows:
-    name: Windows desktop and relay
+    name: Windows desktop
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,41 +51,45 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install desktop and build dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[input,test,build,desktop]"
-      - name: Run tests
+      - name: Test Python control plane and streaming host
         run: |
-          python -m compileall -q lumen run_desktop.py run_relay.py
+          python -m compileall -q lumen run_relay.py run_desktop_service.py
           pytest -q
-      - name: Build desktop app and relay executable
+      - name: Build private desktop service and signalling relay
         run: |
-          pyinstaller --clean --noconfirm desktop.spec
+          pyinstaller --clean --noconfirm service.spec
           pyinstaller --clean --noconfirm relay.spec
-      - name: Package Windows downloads
-        shell: pwsh
+          New-Item -ItemType Directory -Force desktop/resources/backend | Out-Null
+          Copy-Item dist/Lumen-Service.exe desktop/resources/backend/Lumen-Service.exe
+      - name: Build and package Electron application
+        working-directory: desktop
         run: |
-          New-Item -ItemType Directory -Force desktop-package, relay-package | Out-Null
-          Copy-Item dist/Lumen/* desktop-package/ -Recurse -Force
-          Copy-Item README.md, RELEASE_NOTES.md desktop-package/
-          Copy-Item dist/Lumen-Relay.exe relay-package/Lumen-Relay.exe
-          Copy-Item README.md, RELEASE_NOTES.md relay-package/
-          Compress-Archive -Path desktop-package/* -DestinationPath Lumen-windows-x86_64.zip -CompressionLevel Optimal
-          Compress-Archive -Path relay-package/* -DestinationPath Lumen-relay-windows-x86_64.zip -CompressionLevel Optimal
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run dist:win
+      - name: Package standalone relay
+        shell: pwsh
+        run: Compress-Archive -Path dist/Lumen-Relay.exe -DestinationPath Lumen-relay-windows-x86_64.zip -CompressionLevel Optimal
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumen-windows-x86_64
-          path: Lumen-windows-x86_64.zip
+          name: Lumen-windows
+          path: desktop/release/*.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumen-relay-windows-x86_64
+          name: Lumen-relay-windows
           path: Lumen-relay-windows-x86_64.zip
           if-no-files-found: error
 
   build-linux:
-    name: Linux desktop and relay
+    name: Linux desktop
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,34 +97,41 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install desktop and build dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install system build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libavdevice-dev libavfilter-dev libopus-dev libvpx-dev libx264-dev
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[input,test,build,desktop]"
-      - name: Run tests
+      - name: Test Python control plane and streaming host
         run: |
-          python -m compileall -q lumen run_desktop.py run_relay.py
+          python -m compileall -q lumen run_relay.py run_desktop_service.py
           pytest -q
-      - name: Build desktop app and relay executable
+      - name: Build private desktop service and signalling relay
         run: |
-          pyinstaller --clean --noconfirm desktop.spec
+          pyinstaller --clean --noconfirm service.spec
           pyinstaller --clean --noconfirm relay.spec
-      - name: Package Linux downloads
+          mkdir -p desktop/resources/backend
+          cp dist/Lumen-Service desktop/resources/backend/Lumen-Service
+      - name: Build and package Electron application
+        working-directory: desktop
         run: |
-          cp README.md RELEASE_NOTES.md dist/Lumen/
-          tar -czf Lumen-linux-x86_64.tar.gz -C dist/Lumen .
-          mkdir relay-package
-          cp dist/Lumen-Relay relay-package/Lumen-Relay
-          cp README.md RELEASE_NOTES.md relay-package/
-          tar -czf Lumen-relay-linux-x86_64.tar.gz -C relay-package .
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run dist:linux
+      - name: Package standalone relay
+        run: tar -czf Lumen-relay-linux-x86_64.tar.gz -C dist Lumen-Relay
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumen-linux-x86_64
-          path: Lumen-linux-x86_64.tar.gz
+          name: Lumen-linux
+          path: desktop/release/*.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumen-relay-linux-x86_64
+          name: Lumen-relay-linux
           path: Lumen-relay-linux-x86_64.tar.gz
           if-no-files-found: error
 
@@ -134,7 +144,7 @@ jobs:
           - runner: macos-15
             arch: arm64
           - runner: macos-15-intel
-            arch: x86_64
+            arch: x64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -142,31 +152,53 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install desktop and build dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[input,test,build,desktop]"
-      - name: Run tests
+      - name: Test Python control plane and streaming host
         run: |
-          python -m compileall -q lumen run_desktop.py
+          python -m compileall -q lumen run_relay.py run_desktop_service.py
           pytest -q
-      - name: Build macOS app bundle
-        run: pyinstaller --clean --noconfirm desktop.spec
-      - name: Package macOS download
-        run: ditto -c -k --sequesterRsrc --keepParent dist/Lumen.app Lumen-macos-${{ matrix.arch }}.zip
+      - name: Build private desktop service
+        run: |
+          pyinstaller --clean --noconfirm service.spec
+          mkdir -p desktop/resources/backend
+          cp dist/Lumen-Service desktop/resources/backend/Lumen-Service
+      - name: Generate the macOS app icon
+        run: |
+          mkdir -p desktop/resources/lumen.iconset
+          sips -z 16 16 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_16x16.png
+          sips -z 32 32 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_16x16@2x.png
+          sips -z 32 32 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_32x32.png
+          sips -z 64 64 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_32x32@2x.png
+          sips -z 128 128 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_128x128.png
+          sips -z 256 256 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_128x128@2x.png
+          sips -z 256 256 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_256x256.png
+          sips -z 512 512 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_256x256@2x.png
+          sips -z 512 512 lumen/static/icon-512.png --out desktop/resources/lumen.iconset/icon_512x512.png
+          iconutil -c icns desktop/resources/lumen.iconset -o desktop/resources/lumen.icns
+      - name: Build and package Electron application
+        working-directory: desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run dist:mac
       - uses: actions/upload-artifact@v4
         with:
           name: Lumen-macos-${{ matrix.arch }}
-          path: Lumen-macos-${{ matrix.arch }}.zip
+          path: desktop/release/*.zip
           if-no-files-found: error
 
   publish:
-    name: Publish Lumen desktop release
+    name: Publish Lumen 0.4.0
     if: github.event_name != 'pull_request'
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -175,12 +207,10 @@ jobs:
         id: tag
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG="$GITHUB_REF_NAME"
-          elif [[ -n "${{ inputs.version }}" ]]; then
+          if [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.3.0"
+            TAG="v0.4.0"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
