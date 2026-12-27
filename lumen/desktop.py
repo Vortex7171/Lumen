@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
-from PySide6.QtCore import QSettings, QTimer, QUrl, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFrame,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -821,7 +821,7 @@ class MainWindow(QMainWindow):
         if enabled:
             try:
                 self.start_host()
-            except Exception as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 self.host_enabled.blockSignals(True)
                 self.host_enabled.setChecked(False)
                 self.host_enabled.blockSignals(False)
@@ -886,7 +886,7 @@ class MainWindow(QMainWindow):
         def run_server() -> None:
             try:
                 server.run()
-            except BaseException as exc:  # capture startup failures raised in the worker thread
+            except Exception as exc:  # capture startup failures raised in the worker thread
                 errors.append(exc)
 
         thread = threading.Thread(target=run_server, name="LumenHost", daemon=True)
@@ -977,7 +977,8 @@ class MainWindow(QMainWindow):
             paired = QLabel("Paired")
             paired.setObjectName("muted")
             revoke = QPushButton("Revoke")
-            revoke.clicked.connect(lambda checked=False, key=device.get("device_id", ""): self.revoke_device(port, key))
+            device_id = str(device.get("device_id", ""))
+            revoke.clicked.connect(lambda checked=False, key=device_id: self.revoke_device(port, key))
             row.addWidget(name, 1)
             row.addWidget(paired)
             row.addWidget(revoke)
@@ -1005,7 +1006,7 @@ class MainWindow(QMainWindow):
             QApplication.clipboard().setText(self.host_config.access_code)
             self.statusBar().showMessage("Pairing code copied", 2500)
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+    def closeEvent(self, event) -> None:
         self.stop_host()
         super().closeEvent(event)
 
