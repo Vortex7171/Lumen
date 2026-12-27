@@ -1,4 +1,6 @@
 # Build the small local control-plane service bundled inside the Electron app.
+import sys
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas = [("lumen/static", "lumen/static")]
@@ -48,6 +50,12 @@ analysis = Analysis(
     noarchive=False,
     optimize=1,
 )
+
+# Keep glibc and other host-owned system libraries on the target machine.
+# Bundling a newer libmvec/libc from the builder can make the sidecar fail
+# on otherwise supported Ubuntu releases.
+if sys.platform.startswith("linux"):
+    analysis.exclude_system_libraries()
 pyz = PYZ(analysis.pure)
 exe = EXE(
     pyz,
