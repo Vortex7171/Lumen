@@ -155,8 +155,9 @@ class RelayConfig:
         turn_secret = os.getenv("TURN_SHARED_SECRET") or None
         external_turn_username = os.getenv("TURN_USERNAME") or None
         external_turn_credential = os.getenv("TURN_CREDENTIAL") or None
+        has_turn_auth = bool(turn_secret or (external_turn_username and external_turn_credential))
         force_media_relay = (
-            bool(turn_urls and turn_secret)
+            bool(turn_urls and has_turn_auth)
             and os.getenv("FORCE_MEDIA_RELAY", "0").lower() in {"1", "true", "yes"}
         )
         return cls(
@@ -164,6 +165,8 @@ class RelayConfig:
             turn_urls=turn_urls,
             turn_realm=os.getenv("TURN_REALM", "lumen"),
             turn_shared_secret=turn_secret,
+            external_turn_username=external_turn_username,
+            external_turn_credential=external_turn_credential,
             turn_ttl=max(300, int(os.getenv("TURN_CREDENTIAL_TTL", "3600"))),
             max_hosts=max(1, int(os.getenv("MAX_HOSTS", "10000"))),
             max_message_bytes=max(4096, int(os.getenv("MAX_SIGNAL_MESSAGE_BYTES", str(256 * 1024)))),
