@@ -20,6 +20,20 @@ Lumen is designed to feel simple: save your computers once, connect directly ove
 
 This is an early engineering preview, not yet a feature-equivalent replacement for Parsec or Moonlight. It currently supports one viewer per host. Hardware encoding and system-audio capture are newly added and need real-device testing across drivers and operating systems. This is a test preview, not a feature-complete replacement for Moonlight or Parsec.
 
+## Current development branch improvements
+
+The unreleased `feature/lumen-product-polish` branch adds a Home overview, clearer Home/Devices/Host/Settings navigation, automatically persisted host preferences, and a recent-connection summary. It also introduces the Lumen SVG brand mark, PNG icon sizes from 16×16 through 512×512, a Windows ICO, a Linux desktop-entry installer, and a branded PWA manifest.
+
+The streaming diagnostics overlay now reports FPS, received bitrate, round-trip time, jitter, packet loss, average decode time, frame dimensions, selected route and connection state. Internet ICE now prefers a direct peer-to-peer path and keeps TURN available as fallback; set `FORCE_MEDIA_RELAY=1` to require TURN.
+
+Install the source-tree Linux launcher after installing Lumen with its desktop extra:
+
+```bash
+sh packaging/linux/install-desktop.sh
+```
+
+This branch does not yet implement every item in the long-term product roadmap. In particular, it does not add microphone streaming, adaptive bitrate, virtual displays, multiple concurrent viewers, automatic LAN discovery, native Windows capture/input, AV1/HDR, or a new custom QUIC transport. The existing WebRTC transport, host capture pipeline, and trust model are retained.
+
 ## Downloads
 
 Open [Lumen Releases](https://github.com/Vortex7171/Lumen/releases).
