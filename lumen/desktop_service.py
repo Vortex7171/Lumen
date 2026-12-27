@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from . import __version__
 from .capture import media_capabilities
 from .config import DEFAULT_HOST_PORT, HostConfig, user_config_dir
 from .host import _address_url, _lan_addresses, create_host_app
@@ -42,7 +43,11 @@ class DeviceStore:
             return []
         except (OSError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"Could not read the Lumen device library: {exc}") from exc
-        entries = payload.get("devices", []) if isinstance(payload, dict) else []
+        if not isinstance(payload, dict):
+            raise RuntimeError("The Lumen device library has an invalid format.")
+        entries = payload.get("devices", [])
+        if not isinstance(entries, list):
+            raise RuntimeError("The Lumen device library contains an invalid devices list.")
         devices: list[SavedDevice] = []
         for item in entries:
             if not isinstance(item, dict):
@@ -79,10 +84,14 @@ class DeviceStore:
         name = name.strip()[:64]
         address = address.strip().rstrip("/")
         host_id = host_id.strip().lower()
-        parsed = urlsplit(address)
         if not name:
             raise ValueError("Give this computer a name.")
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        try:
+            parsed = urlsplit(address)
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("Enter a valid computer address, including a valid port.") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("Use a complete http:// or https:// host or relay address.")
         if parsed.username or parsed.password:
             raise ValueError("Do not put usernames or passwords in a connection address.")
@@ -158,9 +167,28 @@ class SettingsPayload(BaseModel):
     host_port: int = Field(ge=1024, le=65535)
     relay_url: str = Field(default="", max_length=512)
     allow_input: bool = False
-    capture_audio: bool = True
+    capture_audio: bool = False
     video_encoder: str = Field(default="auto", pattern="^(auto|software|nvenc|qsv|amf|vaapi|videotoolbox)$")
     max_width: int = Field(default=1920, ge=1280, le=7680)
+
+
+def normalize_relay_url(value: str) -> str:
+    """Validate and normalize a user-supplied signalling/TURN relay URL."""
+    relay = value.strip()
+    if not relay:
+        return ""
+    try:
+        parsed = urlsplit(relay)
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("Enter a valid relay URL, including a valid port.") from exc
+    if parsed.scheme.lower() not in {"http", "https", "ws", "wss"} or not parsed.hostname:
+        raise ValueError("Relay URL must use http(s):// or ws(s):// and include a hostname.")
+    if parsed.username or parsed.password:
+        raise ValueError("Do not put usernames or passwords in the relay URL.")
+    if parsed.fragment:
+        raise ValueError("Relay URLs must not contain a fragment.")
+    return relay.rstrip("/")
 
 
 class DevicePayload(BaseModel):
@@ -305,7 +333,7 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
 
     @app.get("/api/desktop/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "service": "lumen-desktop", "version": "0.4.0"}
+        return {"ok": True, "service": "lumen-desktop", "version": __version__}
 
     @app.get("/api/desktop/devices")
     def list_devices() -> list[dict[str, Any]]:
@@ -335,12 +363,10 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
     @app.put("/api/desktop/settings")
     def put_settings(payload: SettingsPayload) -> dict[str, Any]:
         values = payload.model_dump()
-        relay = values["relay_url"].strip()
-        if relay:
-            parsed = urlsplit(relay)
-            if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.netloc:
-                raise HTTPException(status_code=400, detail="Relay URL must start with http(s):// or ws(s)://.")
-        values["relay_url"] = relay.rstrip("/")
+        try:
+            values["relay_url"] = normalize_relay_url(values["relay_url"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             return settings.write(values)
         except RuntimeError as exc:
