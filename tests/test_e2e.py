@@ -43,6 +43,10 @@ def test_pairing_once_then_the_device_key(tmp_path, monkeypatch):
     async def scenario():
         key = await pair(runtime, CODE)
         assert runtime.access_code != CODE
+        entry = runtime.history.entries()[0]
+        assert (entry["name"], entry["how"], entry["ended"]) == ("Laptop", "Paired with code", None)
+        await runtime.drop_peer("peer")
+        assert runtime.history.entries()[0]["ended"] >= entry["started"]
         assert "incorrect" in await pair(runtime, CODE)
         assert not isinstance(await runtime.authenticate(DEVICE, "Laptop", join(key, "device")), str)
         assert "not paired" in await runtime.authenticate(DEVICE, "Laptop", join(b"x" * 32, "device"))

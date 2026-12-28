@@ -24,6 +24,7 @@ from .config import HostConfig, new_access_code
 from .discovery import start_responder
 from .files import FileReceiver
 from .gamepad import VirtualGamepad
+from .history import ConnectionHistory
 from .native import NativePeer, create_native_video, sender_path
 from .remote_input import InputController, read_clipboard, write_clipboard
 from .trust import DeviceTrustStore, valid_device_id
@@ -89,6 +90,7 @@ class HostRuntime:
         self.trust_store = trust_store or DeviceTrustStore()
         self.access_code = config.access_code
         self.sessions: dict[str, dict[str, Any]] = {}
+        self.history = ConnectionHistory(self.trust_store.directory)
         self.failures: list[float] = []
 
     async def authenticate(self, device_id: str, device_name: str, auth: Any) -> dict[str, Any] | str:
@@ -115,6 +117,7 @@ class HostRuntime:
             "client_nonce": client_nonce,
             "host_nonce": secrets.token_hex(16),
             "offer": "",
+            "device": (device_id, device_name),
             "pair": (device_id, device_name, self.access_code) if pairing else None,
         }
 
@@ -154,6 +157,11 @@ class HostRuntime:
             self.trust_store.add(device_id, device_name, key)
             session["pair"] = None
             self._rotate_code()
+            how = "Paired with code"
+        else:
+            how = "Paired device"
+        if "history" not in session:
+            session["history"] = self.history.start(*session["device"], how)
 
     def _rotate_code(self) -> None:
         """A pairing code works once. A code fixed by LUMEN_ACCESS_CODE stays as it is."""
@@ -426,7 +434,9 @@ class HostRuntime:
         async with self.lock:
             pc = self.peers.pop(peer_id, None)
             controller = self.controllers.pop(peer_id, None)
-            self.sessions.pop(peer_id, None)
+            session = self.sessions.pop(peer_id, None)
+            if session and "history" in session:
+                self.history.end(session["history"])
             task = self.cursor_tasks.pop(peer_id, None)
         if task:
             task.cancel()

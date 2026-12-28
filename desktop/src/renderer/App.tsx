@@ -437,6 +437,7 @@ function ThisComputer(props: {
             ))}
           </ul>
 
+          <History run={run} />
           <h2>Paired devices</h2>
           {host.trusted_devices.length === 0 ? <p className="muted">None yet. A device appears here after it first connects.</p> : (
             <ul className="list">
@@ -578,7 +579,52 @@ function StartupSection(props: { run: Run; onStartOnBoot: () => void }) {
       <Check checked={prefs.startOnBoot} onChange={(v) => void change({ startOnBoot: v })} label="Start Lumen when I log in" hint="Opens quietly in the tray and starts hosting." />
       <Check checked={prefs.closeToTray} onChange={(v) => void change({ closeToTray: v })} label="Keep running in the tray when I close the window" />
       <Check checked={prefs.notifications} onChange={(v) => void change({ notifications: v })} label="Notify me when someone connects or disconnects" />
+      {prefs.blankSupported && (
+        <Check checked={prefs.blankScreen} onChange={(v) => void change({ blankScreen: v })} label="Blank this computer's screen while someone is connected" hint="People in the room see black; the viewer sees normally. It comes back when they disconnect." />
+      )}
     </Section>
+  );
+}
+
+type Visit = { id: string; name: string; how: string; started: number; ended: number | null };
+
+function History(props: { run: Run }) {
+  const [visits, setVisits] = useState<Visit[]>([]);
+
+  useEffect(() => {
+    const poll = () => api<Visit[]>("GET", "history").then(setVisits).catch(() => undefined);
+    void poll();
+    const id = window.setInterval(() => void poll(), 4000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const length = (visit: Visit) => {
+    if (visit.ended === null) return "still open";
+    const minutes = Math.round((visit.ended - visit.started) / 60);
+    return minutes < 1 ? "under a minute" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  };
+
+  return (
+    <>
+      <h2>Connection history</h2>
+      {visits.length === 0 ? <p className="muted">Nobody has connected yet.</p> : (
+        <>
+          <ul className="list history">
+            {visits.map((visit) => (
+              <li key={visit.id} className="list-row">
+                <div className="grow">
+                  <strong>{visit.name}</strong>
+                  <span>{new Date(visit.started * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}, {length(visit)}. {visit.how}.</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="actions invite">
+            <button className="btn" onClick={async () => { if (await props.run(() => api("DELETE", "history"), "History cleared.")) setVisits([]); }}>Clear history</button>
+          </div>
+        </>
+      )}
+    </>
   );
 }
 

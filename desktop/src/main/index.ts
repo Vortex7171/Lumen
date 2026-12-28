@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import updater from "electron-updater";
+import { blankSupported, restoreBrightness, setBlank } from "./blank";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDevelopment = !app.isPackaged;
@@ -17,7 +18,7 @@ let backendPort = 0;
 let backendToken = "";
 let backendReady: Promise<void> | null = null;
 
-type AppPrefs = { startOnBoot: boolean; closeToTray: boolean; notifications: boolean };
+type AppPrefs = { startOnBoot: boolean; closeToTray: boolean; notifications: boolean; blankScreen: boolean };
 type HostState = { running: boolean; viewers: number };
 
 let tray: Tray | null = null;
@@ -29,7 +30,7 @@ const startHidden = process.argv.includes("--hidden");
 const prefsPath = () => path.join(app.getPath("userData"), "app-prefs.json");
 
 function readPrefs(): AppPrefs {
-  const defaults: AppPrefs = { startOnBoot: false, closeToTray: true, notifications: true };
+  const defaults: AppPrefs = { startOnBoot: false, closeToTray: true, notifications: true, blankScreen: false };
   try {
     return { ...defaults, ...JSON.parse(fs.readFileSync(prefsPath(), "utf8")) };
   } catch {
@@ -56,7 +57,7 @@ function applyStartOnBoot(enabled: boolean): void {
 
 function writePrefs(patch: Partial<AppPrefs>): AppPrefs {
   const next = { ...readPrefs() };
-  for (const key of ["startOnBoot", "closeToTray", "notifications"] as const) {
+  for (const key of ["startOnBoot", "closeToTray", "notifications", "blankScreen"] as const) {
     if (typeof patch[key] === "boolean") next[key] = patch[key];
   }
   if (typeof patch.startOnBoot === "boolean") applyStartOnBoot(next.startOnBoot);
@@ -163,8 +164,10 @@ async function watchHost(): Promise<void> {
     const result = await requestBackend("GET", "/api/desktop/host") as HostState;
     state = { running: Boolean(result.running), viewers: Number(result.viewers) || 0 };
   } catch {
+    setBlank(false); // never leave the screen dark if the service has gone
     return;
   }
+  setBlank(state.viewers > 0 && readPrefs().blankScreen);
   if (state.viewers > viewers) notify("Someone connected to this computer.");
   if (state.viewers < viewers) notify("The viewer disconnected.");
   viewers = state.viewers;
@@ -412,7 +415,11 @@ ipcMain.handle("lumen:open-external", async (_event, address: string) => {
   return { opened: true };
 });
 
-ipcMain.handle("lumen:app-prefs", (_event, patch?: Partial<AppPrefs>) => patch ? writePrefs(patch) : readPrefs());
+ipcMain.handle("lumen:app-prefs", (_event, patch?: Partial<AppPrefs>) => {
+  const prefs = patch ? writePrefs(patch) : readPrefs();
+  if (patch) void watchHost();
+  return { ...prefs, blankSupported: blankSupported() };
+});
 
 ipcMain.handle("lumen:updates", (_event, action?: string) => {
   if (action === "check") checkForUpdates();
@@ -430,6 +437,7 @@ app.on("second-instance", showWindow);
 app.whenReady().then(async () => {
   if (!primary) return;
   app.setAppUserModelId("app.lumen.desktop");
+  restoreBrightness();
   try {
     await startBackend();
     createTray();
@@ -456,6 +464,7 @@ app.on("activate", () => {
 });
 app.on("before-quit", () => {
   quitting = true;
+  setBlank(false);
   backend?.stdin?.end();
   backend?.kill();
   backend = null;

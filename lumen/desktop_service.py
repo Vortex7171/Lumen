@@ -30,6 +30,7 @@ from .config import (
     user_config_dir,
 )
 from .discovery import discover
+from .history import ConnectionHistory
 from .host import _address_url, _lan_addresses, create_host_app
 
 
@@ -520,6 +521,15 @@ def create_app(token: str | None = None, config_dir: Path | None = None) -> Fast
     @app.get("/api/desktop/host")
     def host_status() -> dict[str, Any]:
         return host.snapshot()
+
+    @app.get("/api/desktop/history")
+    def connection_history() -> list[dict[str, Any]]:
+        return ConnectionHistory(user_config_dir()).entries()
+
+    @app.delete("/api/desktop/history")
+    def clear_history() -> dict[str, bool]:
+        ConnectionHistory(user_config_dir()).clear()
+        return {"cleared": True}
 
     @app.post("/api/desktop/host/start")
     def start_host() -> dict[str, Any]:
