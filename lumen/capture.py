@@ -178,8 +178,12 @@ def _ffmpeg_command(
         "-video_size", f"{size[0]}x{size[1]}", "-framerate", str(settings.fps),
         "-i", "pipe:0", "-an", "-vf", filters,
     ]
+    return [*command, *_output_options(encoder, settings, probe)]
+
+
+def _output_options(encoder: str, settings: StreamSettings, probe: bool) -> list[str]:
     rate = f"{settings.bitrate_kbps}k"
-    command += _encoder_options(encoder)
+    command = _encoder_options(encoder)
     command += [
         "-profile:v", "high",
         "-b:v", rate, "-maxrate", rate,
@@ -191,6 +195,40 @@ def _ffmpeg_command(
     if probe:
         return [*command, "-frames:v", "1", "-f", "null", "-"]
     return [*command, "-flush_packets", "1", "-f", "flv", "-flvflags", "no_duration_filesize", "pipe:1"]
+
+
+def direct_command(
+    executable: str,
+    encoder: str,
+    monitor: dict[str, int],
+    settings: StreamSettings,
+    zero_copy: bool,
+    *,
+    probe: bool = False,
+) -> list[str]:
+    """FFmpeg captures the screen itself: Desktop Duplication on Windows, X11 on Linux."""
+    command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin"]
+    target = output_size(monitor["width"], monitor["height"], settings.max_width)
+    filters = []
+    if encoder == "vaapi":
+        device = os.getenv("LUMEN_VAAPI_DEVICE", "/dev/dri/renderD128")
+        command += ["-init_hw_device", f"vaapi=va:{device}", "-filter_hw_device", "va"]
+    if os.name == "nt":
+        source = f"ddagrab=output_idx={monitor['id'] - 1}:framerate={settings.fps}:draw_mouse=0"
+        command += ["-f", "lavfi", "-i", source]
+        if not zero_copy:
+            filters += ["hwdownload", "format=bgra"]
+    else:
+        command += [
+            "-f", "x11grab", "-draw_mouse", "0", "-framerate", str(settings.fps),
+            "-video_size", f"{monitor['width']}x{monitor['height']}",
+            "-i", f"{os.getenv('DISPLAY', ':0')}+{monitor['left']},{monitor['top']}",
+        ]
+    if not zero_copy:
+        filters.append(f"scale={target[0]}:{target[1]}:flags=bilinear:out_color_matrix=bt709:out_range=tv")
+        filters.append({"vaapi": "format=nv12,hwupload", "qsv": "format=nv12"}.get(encoder, "format=yuv420p"))
+        command += ["-vf", ",".join(filters)]
+    return [*command, "-an", *_output_options(encoder, settings, probe)]
 
 
 def _probe_encoder(
@@ -268,7 +306,7 @@ class LiveVideoTrack(VideoStreamTrack):
         self.encoder = encoder
         self.settings = settings.clamped()
         self._executable = executable
-        self._frames: queue.Queue[bytes | None] = queue.Queue(maxsize=3)
+        self._frames: queue.Queue[bytes | None] = queue.Queue(maxsize=1)
         self._halt = threading.Event()
         self._process: subprocess.Popen | None = None
         self._error = ""

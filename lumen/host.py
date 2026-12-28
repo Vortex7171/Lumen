@@ -24,6 +24,7 @@ from .config import HostConfig, new_access_code
 from .discovery import start_responder
 from .files import FileReceiver
 from .gamepad import VirtualGamepad
+from .native import NativePeer, create_native_video, sender_path
 from .remote_input import InputController, read_clipboard, write_clipboard
 from .trust import DeviceTrustStore, valid_device_id
 
@@ -226,8 +227,8 @@ class HostRuntime:
                             credential=server.get("credential"),
                         )
                     )
-            pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=rtc_servers))
-            self.peers[peer_id] = pc
+            # Reserve the session while the capture method is being chosen.
+            self.peers[peer_id] = pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=rtc_servers))
 
         video_track = None
         audio_track = None
@@ -238,20 +239,37 @@ class HostRuntime:
                 fps=self.config.fps,
                 bitrate_kbps=self.config.bitrate_kbps,
             )
-            video_track = await asyncio.to_thread(
-                create_video_track, settings, self.config.video_encoder
-            )
-            video_transceiver = pc.addTransceiver(video_track, direction="sendonly")
-            h264_codecs = [
-                codec
-                for codec in RTCRtpSender.getCapabilities("video").codecs
-                if codec.mimeType.lower() == "video/h264"
-            ]
-            video_transceiver.setCodecPreferences(h264_codecs)
+            binary = sender_path()
+            native_video = None
+            if binary:
+                try:
+                    native_video = await asyncio.to_thread(create_native_video, settings, self.config.video_encoder)
+                except Exception:
+                    logger.warning("Direct capture is unavailable", exc_info=True)
+            if native_video:
+                await pc.close()
+                pc = NativePeer(binary, ice_servers or [])
+                pc.video = video_track = native_video
+                async with self.lock:
+                    self.peers[peer_id] = pc
+            else:
+                video_track = await asyncio.to_thread(
+                    create_video_track, settings, self.config.video_encoder
+                )
+                video_transceiver = pc.addTransceiver(video_track, direction="sendonly")
+                h264_codecs = [
+                    codec
+                    for codec in RTCRtpSender.getCapabilities("video").codecs
+                    if codec.mimeType.lower() == "video/h264"
+                ]
+                video_transceiver.setCodecPreferences(h264_codecs)
             if self.config.capture_audio:
                 try:
                     audio_track = await asyncio.to_thread(DesktopAudioTrack.create)
-                    pc.addTrack(audio_track)
+                    if native_video:
+                        pc.audio = audio_track
+                    else:
+                        pc.addTrack(audio_track)
                 except Exception as exc:
                     audio_error = str(exc)[:240]
                     logger.warning("System audio capture is unavailable: %s", audio_error)

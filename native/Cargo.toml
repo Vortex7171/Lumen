@@ -1,0 +1,16 @@
+[package]
+name = "lumen-sender"
+version = "0.8.0"
+edition = "2021"
+
+[dependencies]
+webrtc = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time"] }
+serde_json = "1"
+base64 = "0.22"
+bytes = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
