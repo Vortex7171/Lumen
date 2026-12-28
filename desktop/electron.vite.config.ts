@@ -19,6 +19,7 @@ export default defineConfig({
     }
   },
   renderer: {
+    define: { __APP_VERSION__: JSON.stringify(process.env.npm_package_version ?? "") },
     root: resolve(__dirname, "src/renderer"),
     server: {
       fs: { allow: [resolve(__dirname, "..")] }

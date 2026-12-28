@@ -28,7 +28,11 @@ analysis = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter"],
+    # The relay never touches media or input, so leave those large libraries out.
+    excludes=[
+        "tkinter", "aiortc", "av", "numpy", "PIL", "mss", "soundcard", "imageio_ffmpeg",
+        "pyautogui", "Xlib", "pyperclip",
+    ],
     noarchive=False,
     optimize=1,
 )

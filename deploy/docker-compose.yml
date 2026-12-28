@@ -1,6 +1,6 @@
 services:
   relay:
-    image: lumen-relay:0.3.0
+    image: lumen-relay:0.4.0
     build:
       context: ..
       dockerfile: Dockerfile
@@ -15,6 +15,7 @@ services:
       FORCE_MEDIA_RELAY: ${FORCE_MEDIA_RELAY:-0}
       MAX_HOSTS: ${MAX_HOSTS:-10000}
       RELAY_CODE_PEPPER: ${RELAY_CODE_PEPPER:?Set RELAY_CODE_PEPPER}
+      TRUST_PROXY: "1"
     expose:
       - "8787"
     healthcheck:
@@ -42,8 +43,12 @@ services:
       TURN_REALM: ${TURN_REALM:-lumen}
       TURN_PORT: ${TURN_PORT:-3478}
       TURN_MIN_PORT: ${TURN_MIN_PORT:-49160}
-      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49660}
       TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      TURN_MAX_BPS: ${TURN_MAX_BPS:-8000000}
+      TURN_USER_QUOTA: ${TURN_USER_QUOTA:-8}
+      TURN_TOTAL_QUOTA: ${TURN_TOTAL_QUOTA:-200}
+      TURN_ALLOW_PRIVATE_PEERS: ${TURN_ALLOW_PRIVATE_PEERS:-0}
     volumes:
       - ./turn-entrypoint.sh:/opt/lumen/turn-entrypoint.sh:ro
 

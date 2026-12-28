@@ -1,21 +1,26 @@
-# Lumen 0.3.2
+# Lumen 0.4.1
 
 **A local-first remote desktop app for Windows, Linux and macOS.**
 
 Lumen is designed around a clean desktop library: save your computers once, connect directly over your LAN, and use your own rendezvous service plus TURN media-relay stack for internet connections.
 
-## What's new in 0.3.2
+## What's new in 0.4.1
 
-- Complete desktop UI rebuild using **Electron + React + TypeScript**.
-- New workspace with Overview, Computers, Host settings and Preferences.
-- Saved computer library with search, add/remove, connection labels and one-click session windows.
-- Host controls with pairing code, Host ID, local addresses and trusted-device revocation.
-- Preferences for relay URL, host port, input permissions, system audio, encoder selection and capture width.
-- Private Python desktop service on loopback, authenticated with a random per-launch token.
-- Electron context isolation, a small preload API and no Node.js access from the React renderer.
-- Cross-platform Electron build workflow for Windows, Linux and macOS.
-- Shared Lumen connection-mark branding across the desktop UI and Windows, Linux and macOS application icons.
-- Linux sidecar packaging that leaves glibc-owned system libraries to the host OS, with an Ubuntu 22.04 build baseline.
+- Live in-session menu: switch display, resolution, frame rate and bitrate (up to 100 Mbps).
+- New capture pipeline (GPU encoder or x264 through FFmpeg) with no viewer playout buffering.
+- Full mouse and keyboard control, game mouse mode, shortcut buttons and clipboard transfer.
+- One-step connect with Host ID and pairing code, online status for saved computers.
+- Shared relay by default, your own relay, or LAN only.
+- System audio loopback fixed. New logo, fonts and colour theme.
+
+## Security
+
+Video, audio, input and files travel over WebRTC (DTLS/SRTP). Both ends also prove they know the pairing code, or the device key derived from it, over the exact session description, so a relay cannot put itself in the middle (`lumen/e2e.py`). The relay still sees Host IDs, computer names, IP addresses and connection times.
+
+## Relay setup for this build
+
+The shared relay address is `OFFICIAL_RELAY_URL` in `lumen/config.py`.
+To run a relay, use `deploy/bootstrap-vps.sh` (no domain required).
 
 ## Architecture
 
@@ -39,7 +44,7 @@ Lumen is designed around a clean desktop library: save your computers once, conn
 - Remote keyboard and mouse input remains off by default and requires host opt-in.
 - One viewer per host in the current media implementation.
 
-This is an early release, not yet a feature-equivalent replacement for Parsec or Moonlight. Adaptive bitrate/resolution, microphone passthrough, virtual displays, multiple concurrent viewers, AV1/HDR and a custom QUIC transport are not included.
+This is an early release, not yet a feature-equivalent replacement for Parsec or Moonlight. Automatic bitrate adaptation, microphone passthrough, virtual displays, multiple concurrent viewers, AV1/HDR and a custom QUIC transport are not included.
 
 ## Downloads
 
@@ -63,8 +68,8 @@ Extract the matching `Lumen-0.3.2-mac-arm64.zip` or `Lumen-0.3.2-mac-x64.zip` pa
 
 ## Add and connect to a computer
 
-1. On the computer you want to share, open Lumen and go to **Host settings**.
-2. Set your relay URL in **Preferences** when you want internet connections, then start hosting.
+1. On the computer you want to share, open Lumen and go to **This computer**.
+2. Set your relay URL in **Settings** when you want internet connections, then start hosting.
 3. Copy the pairing code and Host ID shown on **Host this PC**.
 4. On your client computer, choose **Add computer**. For a LAN connection, enter the host's local address, such as `http://192.168.1.20:47821`. For internet connections, use your relay's HTTPS address and enter the Host ID.
 5. Connect and enter the pairing code once. Lumen remembers that device with its own token. Later connections from that app profile do not need the code again.
@@ -86,7 +91,7 @@ The public STUN endpoints are only for address discovery. They do not carry Lume
 For a Linux VPS with Docker Engine and the Docker Compose plugin:
 
 1. Point a DNS `A` record for your relay hostname at the VPS public IPv4 address. Add an `AAAA` record too when your VPS has working public IPv6.
-2. Open the firewall for TCP 80 and 443, TCP+UDP 3478, and UDP 49160–49200. Keep SSH open.
+2. Open the firewall for TCP 80 and 443, TCP+UDP 3478, and UDP 49160–49660. Keep SSH open.
 3. Run:
 
 ```bash
@@ -96,7 +101,7 @@ sudo ./bootstrap-vps.sh
 
 The script creates a private `.env` file with strong random TURN and signalling secrets, builds Lumen rendezvous, and starts Caddy plus coturn.
 
-Set `LUMEN_RELAY_URL=https://your-relay-hostname` in the host's Preferences, enable hosting, and connect using the Host ID and pairing code.
+Set `LUMEN_RELAY_URL=https://your-relay-hostname` in the host's Settings, enable hosting, and connect using the Host ID and pairing code.
 
 By default, Lumen is direct-first (`FORCE_MEDIA_RELAY=0`). Your VPS handles pairing/signalling, and TURN carries media only when direct UDP connectivity cannot be established. Set `FORCE_MEDIA_RELAY=1` only when you intentionally want all media to pass through your VPS.
 
@@ -151,12 +156,12 @@ pyinstaller --clean --noconfirm relay.spec
 
 ## Current limitations
 
-- No public Lumen relay is operated by this repository.
+- The shared relay address must be set at build time.
 - System speaker loopback is supported through SoundCard; availability depends on OS audio backend and permissions. Microphone streaming is not included.
 - Hardware H.264 encoding requires an FFmpeg build that includes the relevant encoder. Automatic mode falls back to software when an encoder is unavailable.
 - Automatic LAN discovery and UPnP are not implemented.
 - Symmetric NAT and restrictive firewalls can prevent direct connectivity; the configured TURN relay is then required.
-- Adaptive bitrate, microphone passthrough and multiple concurrent viewers are not implemented.
+- Automatic bitrate adaptation, microphone passthrough, gamepads, HDR/AV1 and multiple viewers are not implemented.
 - The desktop session still uses the existing WebRTC viewer and aiortc host pipeline. The native C++ media engine is planned, not shipped in this release.
 - macOS packages are unsigned previews and require Screen Recording permission for hosting.
 - Direct LAN pairing uses local WebSocket signalling. Use it only on a network you trust. For internet use, configure HTTPS/WSS on your own VPS relay.

@@ -6,6 +6,7 @@ on:
     paths:
       - "desktop/**"
       - "lumen/**"
+      - "native/**"
       - "run_desktop_service.py"
       - "service.spec"
       - "relay.spec"
@@ -19,6 +20,7 @@ on:
     paths:
       - "desktop/**"
       - "lumen/**"
+      - "native/**"
       - "run_desktop_service.py"
       - "service.spec"
       - "relay.spec"
@@ -32,7 +34,11 @@ on:
       version:
         description: Release version without the v prefix
         required: false
-        default: "0.3.2"
+        default: "0.9.0"
+      skip_mac:
+        description: Publish without the macOS builds (for when GitHub has no Mac runners free)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -62,6 +68,8 @@ jobs:
         run: |
           python -m compileall -q lumen run_relay.py run_desktop_service.py
           pytest -q
+      - name: Build the native video sender
+        run: cargo build --release --locked --manifest-path native/Cargo.toml
       - name: Build private desktop service and signalling relay
         run: |
           pyinstaller --clean --noconfirm service.spec
@@ -86,7 +94,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Lumen-windows
-          path: desktop/release/*.zip
+          path: |
+            desktop/release/*.zip
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+            desktop/release/latest.yml
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -116,6 +128,8 @@ jobs:
         run: |
           python -m compileall -q lumen run_relay.py run_desktop_service.py
           pytest -q
+      - name: Build the native video sender
+        run: cargo build --release --locked --manifest-path native/Cargo.toml
       - name: Build private desktop service and signalling relay
         run: |
           pyinstaller --clean --noconfirm service.spec
@@ -135,11 +149,16 @@ jobs:
           npm run typecheck
           npm run dist:linux
       - name: Package standalone relay
-        run: tar -czf Lumen-relay-linux-x86_64.tar.gz -C dist Lumen-Relay
+        run: |
+          chmod +x deploy/install-relay.sh
+          tar -czf Lumen-relay-linux-x86_64.tar.gz -C dist Lumen-Relay -C ../deploy install-relay.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Lumen-linux
-          path: desktop/release/*.tar.gz
+          path: |
+            desktop/release/*.tar.gz
+            desktop/release/*.deb
+            desktop/release/latest-linux.yml
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -148,6 +167,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: ${{ !inputs.skip_mac }}
     name: macOS desktop (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -208,11 +228,14 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish Lumen 0.3.2
-    if: github.event_name != 'pull_request'
+    name: Publish Lumen
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' }}
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: notes
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -224,7 +247,7 @@ jobs:
           if [[ -n "${{ inputs.version }}" ]]; then
             TAG="v${{ inputs.version }}"
           else
-            TAG="v0.3.2"
+            TAG="v0.9.0"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
@@ -232,6 +255,7 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: Lumen ${{ steps.tag.outputs.tag }}
+          body_path: notes/RELEASE_NOTES.md
           generate_release_notes: true
           prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
           files: release-assets/*

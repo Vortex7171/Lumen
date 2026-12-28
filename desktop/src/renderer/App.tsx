@@ -1,782 +1,692 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Copy, Monitor, MonitorUp, Pencil, Play, Plus, Settings2, Trash2, X } from "lucide-react";
 import lumenMark from "../../../lumen/static/lumen-mark.svg";
-import {
-  Activity,
-  ArrowRight,
-  AudioLines,
-  Check,
-  ChevronRight,
-  CircleHelp,
-  Copy,
-  Cpu,
-  Globe2,
-  HardDrive,
-  Home,
-  Laptop,
-  LayoutGrid,
-  LockKeyhole,
-  Monitor,
-  MonitorUp,
-  Network,
-  Plus,
-  Power,
-  Radio,
-  RefreshCw,
-  Search,
-  Settings2,
-  ShieldCheck,
-  Signal,
-  SlidersHorizontal,
-  Trash2,
-  Wifi,
-  X,
-  Zap,
-} from "lucide-react";
 
-type Page = "home" | "devices" | "host" | "settings";
-type Device = {
-  device_id: string;
-  name: string;
-  address: string;
-  host_id: string;
-};
+type Page = "computers" | "host" | "settings";
+type Device = { device_id: string; name: string; address: string; host_id: string };
+type Nearby = { host_id: string; name: string; address: string };
 type Settings = {
   host_port: number;
+  relay_mode: "official" | "custom" | "off";
   relay_url: string;
+  host_name: string;
+  autostart_host: boolean;
   allow_input: boolean;
   capture_audio: boolean;
   video_encoder: string;
   max_width: number;
-};
-type TrustedDevice = {
-  device_id: string;
-  name: string;
-  paired_at: number;
+  fps: number;
+  bitrate_kbps: number;
+  official_relay_url: string;
+  effective_relay_url: string;
+  default_host_name: string;
 };
 type HostStatus = {
   running: boolean;
   host_id: string;
   pairing_code: string;
   urls: string[];
-  relay_url?: string;
-  trusted_devices: TrustedDevice[];
+  relay_state: string;
+  viewers: number;
+  trusted_devices: { device_id: string; name: string; paired_at: number }[];
 };
-type MediaInfo = {
-  ffmpeg?: string;
-  hardware_encoders?: string[];
-  audio_output?: string;
-  audio_error?: string;
-};
-
-const defaultSettings: Settings = {
-  host_port: 47821,
-  relay_url: "",
-  allow_input: false,
-  capture_audio: false,
-  video_encoder: "auto",
-  max_width: 1920
-};
+type Media = { ffmpeg?: string; hardware_encoders?: string[]; audio_output?: string; audio_error?: string };
+type Notice = { text: string; error?: boolean };
+type Run = <T>(task: () => Promise<T>, success?: string) => Promise<T | undefined>;
 
 const api = <T,>(method: "GET" | "POST" | "PUT" | "DELETE", endpoint: string, body?: unknown) =>
-  window.lumen.api<T>(method, endpoint, body);
+  window.lumen.api<T>(method, "/api/desktop/" + endpoint, body);
 
-function App() {
-  const [page, setPage] = useState<Page>("home");
+const PRESENCE: Record<string, string> = { online: "Online", offline: "Offline", busy: "In a session", unknown: "Status unknown" };
+
+export default function App() {
+  const [page, setPage] = useState<Page>("computers");
   const [devices, setDevices] = useState<Device[]>([]);
-  const [settings, setSettings] = useState<Settings>(defaultSettings);
-  const [host, setHost] = useState<HostStatus>({
-    running: false,
-    host_id: "",
-    pairing_code: "",
-    urls: [],
-    trusted_devices: []
-  });
-  const [media, setMedia] = useState<MediaInfo | null>(null);
-  const [search, setSearch] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
+  const [presence, setPresence] = useState<Record<string, string>>({});
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [host, setHost] = useState<HostStatus | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState("");
-  const [serviceReady, setServiceReady] = useState(false);
+  const timer = useRef<number>(0);
 
-  const notify = useCallback((message: string) => {
-    setToast(message);
-    window.setTimeout(() => setToast(""), 3200);
+  const notify = useCallback((text: string, error = false) => {
+    window.clearTimeout(timer.current);
+    setNotice({ text, error });
+    timer.current = window.setTimeout(() => setNotice(null), error ? 7000 : 3000);
   }, []);
 
-  const refresh = useCallback(async () => {
+  const run: Run = useCallback(async (task, success) => {
+    setBusy(true);
     try {
-      const [nextDevices, nextSettings, nextHost] = await Promise.all([
-        api<Device[]>("GET", "/api/desktop/devices"),
-        api<Settings>("GET", "/api/desktop/settings"),
-        api<HostStatus>("GET", "/api/desktop/host")
-      ]);
-      setDevices(nextDevices);
-      setSettings(nextSettings);
-      setHost(nextHost);
-      setServiceReady(true);
+      const result = await task();
+      if (success) notify(success);
+      return result;
     } catch (error) {
-      setServiceReady(false);
-      notify(error instanceof Error ? error.message : "The Lumen service is unavailable.");
+      const message = error instanceof Error ? error.message : String(error);
+      notify(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), true);
+      return undefined;
+    } finally {
+      setBusy(false);
     }
   }, [notify]);
 
+  const refresh = useCallback(() => run(async () => {
+    const [nextDevices, nextSettings, nextHost] = await Promise.all([
+      api<Device[]>("GET", "devices"),
+      api<Settings>("GET", "settings"),
+      api<HostStatus>("GET", "host")
+    ]);
+    setDevices(nextDevices);
+    setSettings(nextSettings);
+    setHost(nextHost);
+  }), [run]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    const poll = () => {
+      api<HostStatus>("GET", "host").then(setHost).catch(() => undefined);
+    };
+    const id = window.setInterval(poll, 3000);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const filteredDevices = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return devices;
-    return devices.filter((device) =>
-      [device.name, device.address, device.host_id].some((value) => value.toLowerCase().includes(term))
-    );
-  }, [devices, search]);
+  useEffect(() => {
+    const poll = () => {
+      api<Record<string, string>>("GET", "presence").then(setPresence).catch(() => undefined);
+    };
+    poll();
+    const id = window.setInterval(poll, 10000);
+    return () => window.clearInterval(id);
+  }, [devices]);
 
-  const addDevice = async (event: FormEvent<HTMLFormElement>, values: {
-    name: string;
-    address: string;
-    host_id: string;
-  }) => {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      await api<Device>("POST", "/api/desktop/devices", values);
-      setAddOpen(false);
-      await refresh();
-      notify("Computer added to your library.");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not add that computer.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const removeDevice = async (device: Device) => {
-    setBusy(true);
-    try {
-      await api("DELETE", "/api/desktop/devices/" + encodeURIComponent(device.device_id));
-      await refresh();
-      notify(device.name + " removed.");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not remove that computer.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const connectDevice = async (device: Device) => {
-    try {
-      await window.lumen.openSession(device);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not open the remote session.");
-    }
-  };
-
-  const toggleHost = async () => {
-    setBusy(true);
-    try {
-      const next = await api<HostStatus>(
-        "POST",
-        host.running ? "/api/desktop/host/stop" : "/api/desktop/host/start"
-      );
-      setHost(next);
-      notify(next.running ? "This computer is now available to connect to." : "Hosting has stopped.");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not change host status.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveSettings = async () => {
-    setBusy(true);
-    try {
-      const next = await api<Settings>("PUT", "/api/desktop/settings", settings);
-      setSettings(next);
-      notify("Settings saved. Restart hosting to apply host-side changes.");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not save settings.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const checkMedia = async () => {
-    setBusy(true);
-    try {
-      const result = await api<MediaInfo>("GET", "/api/desktop/media");
-      setMedia(result);
-      notify("Media check complete.");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Media check failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const revokeDevice = async (device: TrustedDevice) => {
-    setBusy(true);
-    try {
-      await api("DELETE", "/api/desktop/host/trusted/" + encodeURIComponent(device.device_id));
-      const next = await api<HostStatus>("GET", "/api/desktop/host");
-      setHost(next);
-      notify("Access revoked for " + device.name + ".");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not revoke that device.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const copy = async (value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      notify(label + " copied.");
-    } catch {
-      notify("Clipboard access was unavailable.");
-    }
-  };
-
-  const navigate = (next: Page) => {
-    setPage(next);
-    setSearch("");
-  };
+  const tabs: [Page, string, ReactNode][] = [
+    ["computers", "Computers", <Monitor size={17} />],
+    ["host", "This computer", <MonitorUp size={17} />],
+    ["settings", "Settings", <Settings2 size={17} />]
+  ];
 
   return (
-    <div className="app-frame">
-      <aside className="sidebar">
-        <div className="brand-lockup">
-          <img className="brand-mark" src={lumenMark} alt="" />
-          <div className="brand-word">lumen<span>.</span></div>
+    <div className="shell">
+      <nav className="rail" aria-label="Main">
+        <div className="brand"><img src={lumenMark} alt="" /><span>lumen</span></div>
+        {tabs.map(([id, label, icon]) => (
+          <button key={id} className="tab" aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}>
+            {icon}{label}
+          </button>
+        ))}
+        <div className="version">Version {__APP_VERSION__}</div>
+        <div className="rail-status">
+          <span className={"dot " + (host?.running ? "online" : "")} />
+          {host?.running ? (host.viewers ? "Someone is connected" : "Ready for connections") : "Hosting is off"}
         </div>
-        <div className="sidebar-caption">WORKSPACE</div>
-        <nav className="nav-group" aria-label="Workspace">
-          <NavButton active={page === "home"} icon={<Home size={17} />} label="Overview" onClick={() => navigate("home")} />
-          <NavButton active={page === "devices"} icon={<LayoutGrid size={17} />} label="Computers" count={devices.length} onClick={() => navigate("devices")} />
-        </nav>
-        <div className="sidebar-caption sidebar-caption-spaced">THIS DEVICE</div>
-        <nav className="nav-group" aria-label="This device">
-          <NavButton active={page === "host"} icon={<MonitorUp size={17} />} label="Host settings" onClick={() => navigate("host")} />
-          <NavButton active={page === "settings"} icon={<Settings2 size={17} />} label="Preferences" onClick={() => navigate("settings")} />
-        </nav>
+      </nav>
 
-        <div className="sidebar-bottom">
-          <div className="sidebar-promo">
-            <div className="promo-icon"><ShieldCheck size={17} /></div>
-            <div>
-              <strong>You are in control</strong>
-              <span>Remote input is off by default.</span>
-            </div>
-          </div>
-          <div className="service-state">
-            <span className={serviceReady ? "status-pip online" : "status-pip"} />
-            <span>{serviceReady ? "Desktop service running" : "Starting local service"}</span>
-          </div>
-          <div className="sidebar-version">LUMEN DESKTOP <span>0.3.2</span></div>
-        </div>
-      </aside>
-
-      <main className="main-shell">
-        <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{pageTitle(page)}</strong></div>
-          <div className="topbar-actions">
-            <div className="topbar-status"><span className={serviceReady ? "status-pip online" : "status-pip"} /> {serviceReady ? "Local service ready" : "Connecting to local service"}</div>
-            <div className="topbar-divider" />
-            <button className="icon-quiet" title="Refresh" onClick={() => void refresh()}><RefreshCw size={16} /></button>
-          </div>
-        </header>
-
-        <div className="page-scroll">
-          {page === "home" && (
-            <Overview
-              devices={devices}
-              settings={settings}
-              host={host}
-              onNavigate={navigate}
-              onAdd={() => setAddOpen(true)}
-              onConnect={connectDevice}
-            />
-          )}
-          {page === "devices" && (
-            <DevicesPage
-              devices={filteredDevices}
-              query={search}
-              setQuery={setSearch}
-              onAdd={() => setAddOpen(true)}
-              onConnect={connectDevice}
-              onRemove={removeDevice}
-              busy={busy}
-            />
-          )}
-          {page === "host" && (
-            <HostPage host={host} busy={busy} onToggle={toggleHost} onCopy={copy} onRevoke={revokeDevice} />
-          )}
-          {page === "settings" && (
-            <SettingsPage
-              settings={settings}
-              setSettings={setSettings}
-              media={media}
-              busy={busy}
-              onSave={saveSettings}
-              onCheckMedia={checkMedia}
-            />
-          )}
-        </div>
+      <main className="page">
+        {!settings || !host ? (
+          <div className="empty"><p>Starting Lumen…</p><button className="btn" onClick={() => void refresh()}>Try again</button></div>
+        ) : page === "computers" ? (
+          <Computers host={host} openHost={() => setPage("host")} setHost={setHost} notify={notify} devices={devices} presence={presence} settings={settings} busy={busy} run={run} reload={refresh} openSettings={() => setPage("settings")} />
+        ) : page === "host" ? (
+          <ThisComputer host={host} settings={settings} setHost={setHost} busy={busy} run={run} notify={notify} />
+        ) : (
+          <SettingsPage settings={settings} busy={busy} run={run} onSaved={(next) => { setSettings(next); void refresh(); }} />
+        )}
       </main>
 
-      {addOpen && (
-        <AddComputerModal
-          busy={busy}
-          onClose={() => setAddOpen(false)}
-          onSubmit={addDevice}
-        />
-      )}
-      {toast && <div className="toast"><Check size={16} />{toast}</div>}
+      {notice && <div className={"notice" + (notice.error ? " notice-error" : "")} role={notice.error ? "alert" : "status"}>{notice.text}</div>}
     </div>
   );
 }
 
-function pageTitle(page: Page): string {
-  return ({ home: "Overview", devices: "Computers", host: "Host settings", settings: "Preferences" })[page];
-}
-
-function NavButton(props: {
-  active: boolean;
-  icon: ReactNode;
-  label: string;
-  count?: number;
-  onClick: () => void;
-}) {
-  return (
-    <button className={"nav-item" + (props.active ? " active" : "")} onClick={props.onClick}>
-      <span className="nav-icon">{props.icon}</span>
-      <span>{props.label}</span>
-      {props.count !== undefined && <span className="nav-count">{props.count}</span>}
-    </button>
-  );
-}
-
-function PageHeading(props: { eyebrow: string; title: string; subtitle: string; action?: ReactNode }) {
-  return (
-    <div className="page-heading">
-      <div>
-        <div className="eyebrow">{props.eyebrow}</div>
-        <h1>{props.title}</h1>
-        <p>{props.subtitle}</p>
-      </div>
-      {props.action && <div className="heading-action">{props.action}</div>}
-    </div>
-  );
-}
-
-function Overview(props: {
+function Computers(props: {
   devices: Device[];
+  presence: Record<string, string>;
   settings: Settings;
-  host: HostStatus;
-  onNavigate: (page: Page) => void;
-  onAdd: () => void;
-  onConnect: (device: Device) => void;
-}) {
-  const hasRelay = Boolean(props.settings.relay_url.trim());
-
-  return (
-    <div className="page-content overview-page">
-      <section className="overview-header">
-        <div className="overview-title">
-          <div className="eyebrow">OVERVIEW</div>
-          <h1>Your computers</h1>
-          <p>Choose a saved computer to connect, or add another one to your library.</p>
-        </div>
-        <div className="overview-actions">
-          <button className="button button-primary" onClick={props.onAdd}><Plus size={16} /> Add computer</button>
-          <button className="button button-secondary" onClick={() => props.onNavigate("host")}>Host settings <ArrowRight size={15} /></button>
-        </div>
-      </section>
-
-      <div className="stat-grid">
-        <StatCard
-          icon={<Laptop size={17} />}
-          label="SAVED COMPUTERS"
-          value={String(props.devices.length)}
-          note="In your library"
-        />
-        <StatCard
-          icon={<MonitorUp size={17} />}
-          label="THIS COMPUTER"
-          value={props.host.running ? "Hosting" : "Not hosting"}
-          note={props.host.running ? "Available for trusted connections" : "Hosting is currently off"}
-          accent={props.host.running}
-        />
-        <StatCard
-          icon={<Network size={17} />}
-          label="NETWORK"
-          value={hasRelay ? "Relay configured" : "Local network"}
-          note={hasRelay ? "Direct connection first, relay as fallback" : "Configure a relay in Preferences for internet use"}
-        />
-      </div>
-
-      <div className="section-row">
-        <div>
-          <h2>Recent computers</h2>
-          <p>Your saved devices, ready when you need them.</p>
-        </div>
-        <button className="text-button" onClick={() => props.onNavigate("devices")}>View all <ChevronRight size={15} /></button>
-      </div>
-
-      {props.devices.length > 0 ? (
-        <div className="device-grid">
-          {props.devices.slice(0, 3).map((device) => (
-            <DeviceCard key={device.device_id} device={device} onConnect={() => props.onConnect(device)} compact />
-          ))}
-        </div>
-      ) : (
-        <EmptyDevices onAdd={props.onAdd} />
-      )}
-    </div>
-  );
-}
-
-function StatCard(props: { icon: ReactNode; label: string; value: string; note: string; accent?: boolean }) {
-  return (
-    <div className="stat-card">
-      <div className="stat-top"><span className="stat-icon">{props.icon}</span><span className="stat-label">{props.label}</span></div>
-      <div className={"stat-value" + (props.accent ? " stat-value-green" : "")}>{props.value}</div>
-      <div className="stat-note">{props.note}</div>
-    </div>
-  );
-}
-
-function DevicesPage(props: {
-  devices: Device[];
-  query: string;
-  setQuery: (value: string) => void;
-  onAdd: () => void;
-  onConnect: (device: Device) => void;
-  onRemove: (device: Device) => void;
   busy: boolean;
+  run: Run;
+  reload: () => void;
+  openSettings: () => void;
+  host: HostStatus;
+  setHost: (host: HostStatus) => void;
+  openHost: () => void;
+  notify: (text: string, error?: boolean) => void;
 }) {
-  return (
-    <div className="page-content">
-      <PageHeading
-        eyebrow="DEVICE LIBRARY"
-        title="Your computers"
-        subtitle="Your saved machines, ready to connect wherever you are."
-        action={<button className="button button-primary" onClick={props.onAdd}><Plus size={17} /> Add computer</button>}
-      />
-      <div className="library-toolbar">
-        <div className="search-field"><Search size={16} /><input value={props.query} onChange={(event) => props.setQuery(event.target.value)} placeholder="Search computers..." /></div>
-        <div className="library-count"><span className="status-pip online" /> {props.devices.length} {props.devices.length === 1 ? "computer" : "computers"}</div>
-      </div>
-      {props.devices.length > 0 ? (
-        <div className="device-grid library-grid">
-          {props.devices.map((device) => (
-            <DeviceCard
-              key={device.device_id}
-              device={device}
-              onConnect={() => props.onConnect(device)}
-              onRemove={() => props.onRemove(device)}
-              busy={props.busy}
-            />
-          ))}
-        </div>
-      ) : (
-        <EmptyDevices onAdd={props.onAdd} searched={Boolean(props.query.trim())} />
-      )}
-    </div>
-  );
-}
+  const [editing, setEditing] = useState<Device | "new" | null>(null);
+  const [removing, setRemoving] = useState("");
+  const [nearby, setNearby] = useState<Nearby[]>([]);
+  const [adding, setAdding] = useState<Nearby | null>(null);
 
-function DeviceCard(props: {
-  device: Device;
-  onConnect: () => void;
-  onRemove?: () => void;
-  compact?: boolean;
-  busy?: boolean;
-}) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const localAddress = /^https?:\/\/(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(props.device.address);
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      api<Nearby[]>("GET", "discover").then((found) => active && setNearby(found)).catch(() => undefined);
+    };
+    poll();
+    const id = window.setInterval(poll, 6000);
+    return () => { active = false; window.clearInterval(id); };
+  }, []);
+
+  const unsaved = nearby.filter((found) => !props.devices.some((device) => device.host_id === found.host_id));
+  // Without a relay, a saved computer is reached at whatever address it has on the network right now.
+  const nearbyAddress = (device: Device) =>
+    device.address || (props.settings.effective_relay_url ? "" : nearby.find((found) => found.host_id === device.host_id)?.address ?? "");
+
+  const connect = (device: Partial<Device> & { name: string; code?: string }) =>
+    props.run(() => window.lumen.openSession({ ...device, relay: props.settings.effective_relay_url }));
+
+  const remove = async (device: Device) => {
+    await props.run(() => api("DELETE", "devices/" + encodeURIComponent(device.device_id)), device.name + " removed.");
+    props.reload();
+  };
+
   return (
-    <article className="device-card">
-      <div className="device-card-top">
-        <div className="device-art"><Monitor size={23} strokeWidth={1.6} /><span /></div>
-        <div className="device-menu-wrap">
-          <span className="connection-tag">{localAddress ? <><Wifi size={12} /> LOCAL</> : <><Globe2 size={12} /> REMOTE</>}</span>
-          {props.onRemove && (
-            <button className="card-menu-button" onClick={() => setMenuOpen((value) => !value)} aria-label="Computer actions"><span>···</span></button>
-          )}
-          {menuOpen && props.onRemove && (
-            <div className="card-menu">
-              <button onClick={() => { setMenuOpen(false); props.onRemove?.(); }} disabled={props.busy}><Trash2 size={14} /> Remove computer</button>
+    <>
+      <header className="page-head">
+        <h1>Computers</h1>
+        <button className="btn btn-primary" onClick={() => setEditing("new")}><Plus size={16} />Add computer</button>
+      </header>
+      {!props.settings.effective_relay_url && (
+        <div className="callout">
+          <span>{props.settings.relay_mode === "off" ? "Internet connections are off." : "This build has no shared relay address yet."} Only LAN addresses will connect.</span>
+          <button className="btn" onClick={props.openSettings}>Set up a relay</button>
+        </div>
+      )}
+      <div className="home">
+        <div className="home-main">
+          {props.devices.length === 0 ? (
+            <div className="empty">
+              <h2>No computers yet</h2>
+              <p>Open Lumen on the computer you want to control and start hosting. On the same network it shows up here by itself.</p>
+              <button className="btn" onClick={() => setEditing("new")}><Plus size={16} />Add by Host ID</button>
             </div>
+          ) : (
+            <ul className="tiles">
+              {props.devices.map((device) => {
+                const state = props.presence[device.device_id] ?? "unknown";
+                return (
+                  <li key={device.device_id} className={"tile " + state}>
+                    <button className="screen" title={"Connect to " + device.name} onClick={() => void connect({ ...device, address: nearbyAddress(device) })}>
+                      <Play size={22} /><span>Connect</span>
+                    </button>
+                    <div className="tile-info">
+                      <div className="grow">
+                        <strong>{device.name}</strong>
+                        <span><i className={"dot " + state} />{PRESENCE[state]}</span>
+                      </div>
+                      {removing === device.device_id ? (
+                        <>
+                          <button className="btn btn-danger" disabled={props.busy} onClick={() => void remove(device)}>Remove</button>
+                          <button className="btn" onClick={() => setRemoving("")}>Keep</button>
+                        </>
+                      ) : (
+                        <>
+                          <button className="btn btn-icon btn-quiet" aria-label={"Edit " + device.name} title="Edit" onClick={() => setEditing(device)}><Pencil size={15} /></button>
+                          <button className="btn btn-icon btn-quiet" aria-label={"Remove " + device.name} title="Remove" onClick={() => setRemoving(device.device_id)}><Trash2 size={15} /></button>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {unsaved.length > 0 && (
+            <>
+              <h2>On your network</h2>
+              <ul className="list">
+                {unsaved.map((found) => (
+                  <li key={found.host_id} className="list-row">
+                    <div className="screen-glyph"><Monitor size={20} /></div>
+                    <div className="grow">
+                      <strong>{found.name}</strong>
+                      <span><i className="dot online" />{found.address}</span>
+                    </div>
+                    <button className="btn btn-primary" onClick={() => { setAdding(found); setEditing("new"); }}>Pair</button>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
+        <ShareCard {...props} />
       </div>
-      <div className="device-title-row"><h3>{props.device.name}</h3><span className="ready-dot" /></div>
-      <div className="device-address">{props.device.address}</div>
-      {props.device.host_id && <div className="device-host-id">Host ID · {props.device.host_id}</div>}
-      <div className="device-card-bottom">
-        <div className="device-ready"><span className="status-pip online" /> Saved device</div>
-        <button className="connect-button" onClick={props.onConnect}>Connect <ArrowRight size={15} /></button>
-      </div>
-    </article>
+      {editing && (
+        <ComputerDialog
+          device={editing === "new" ? null : editing}
+          nearby={editing === "new" ? adding : null}
+          busy={props.busy}
+          onClose={() => { setEditing(null); setAdding(null); }}
+          onSave={async ({ code, ...values }, andConnect) => {
+            const found = editing === "new" ? adding : null;
+            // With a relay, save only the Host ID so it also works away from home.
+            const toSave = found && !props.settings.effective_relay_url ? { ...values, address: found.address } : values;
+            const saved = await props.run(() => api<Device>("POST", "devices", toSave), "Computer saved.");
+            if (!saved) return;
+            setEditing(null);
+            setAdding(null);
+            props.reload();
+            if (andConnect) void connect({ ...saved, code, address: found?.address ?? saved.address });
+          }}
+        />
+      )}
+    </>
   );
 }
 
-function EmptyDevices(props: { onAdd: () => void; searched?: boolean }) {
-  return (
-    <div className="empty-panel">
-      <div className="empty-icon"><Monitor size={26} /></div>
-      <h3>{props.searched ? "No matching computers" : "Your library is waiting"}</h3>
-      <p>{props.searched ? "Try another name, address or Host ID." : "Add your first computer using its LAN address or your own Lumen relay URL. Pair once, then reconnect without entering the code again."}</p>
-      {!props.searched && <button className="button button-primary" onClick={props.onAdd}><Plus size={16} /> Add your first computer</button>}
-    </div>
-  );
-}
-
-function HostPage(props: {
+function ShareCard(props: {
   host: HostStatus;
+  settings: Settings;
   busy: boolean;
-  onToggle: () => void;
-  onCopy: (value: string, label: string) => void;
-  onRevoke: (device: TrustedDevice) => void;
+  run: Run;
+  setHost: (host: HostStatus) => void;
+  openHost: () => void;
+  notify: (text: string, error?: boolean) => void;
 }) {
-  return (
-    <div className="page-content">
-      <PageHeading
-        eyebrow="SHARE THIS MACHINE"
-        title="Host this PC"
-        subtitle="Allow another device to connect to this computer. You control access and can revoke paired devices at any time."
-        action={(
-          <button className={"button " + (props.host.running ? "button-stop" : "button-primary")} onClick={props.onToggle} disabled={props.busy}>
-            <Power size={16} /> {props.host.running ? "Stop hosting" : "Start hosting"}
-          </button>
-        )}
-      />
-      <div className={"host-banner" + (props.host.running ? " host-banner-active" : "")}>
-        <div className="host-banner-icon"><Radio size={21} /></div>
-        <div className="host-banner-copy">
-          <strong>{props.host.running ? "Your computer is available" : "This computer is not sharing yet"}</strong>
-          <span>{props.host.running ? "Share the connection details below with a device you trust." : "Start hosting to create a pairing code and local connection addresses."}</span>
-        </div>
-        <div className={"host-state-pill" + (props.host.running ? " active" : "")}><span className="status-pip" /> {props.host.running ? "HOST ACTIVE" : "OFFLINE"}</div>
-      </div>
+  const { host } = props;
+  const toggle = async () => {
+    const next = await props.run(() => api<HostStatus>("POST", host.running ? "host/stop" : "host/start"), host.running ? "Hosting stopped." : "Hosting started.");
+    if (next) props.setHost(next);
+  };
+  const copy = () =>
+    navigator.clipboard.writeText(`Lumen Host ID: ${host.host_id}\nPairing code: ${host.pairing_code}`)
+      .then(() => props.notify("Connection details copied."), () => props.notify("Clipboard is unavailable.", true));
 
-      {props.host.running ? (
+  return (
+    <aside className="share">
+      <h2>{props.settings.host_name || props.settings.default_host_name}</h2>
+      <p className="status-line"><i className={"dot " + (host.running ? "online" : "")} />{!host.running ? "Not shared" : host.viewers ? "Someone is connected" : "Ready for connections"}</p>
+      {host.running ? (
         <>
-          <div className="host-detail-grid">
-            <div className="detail-card pairing-card">
-              <div className="detail-label">ONE-TIME PAIRING CODE</div>
-              <div className="pairing-code">{props.host.pairing_code}</div>
-              <p>Enter this code on the device connecting for the first time. Lumen will save a private device token afterwards.</p>
-              <button className="button button-secondary button-full" onClick={() => props.onCopy(props.host.pairing_code, "Pairing code")}><Copy size={15} /> Copy pairing code</button>
-            </div>
-            <div className="detail-card">
-              <div className="detail-label">HOST IDENTIFIER</div>
-              <div className="host-identifier">{props.host.host_id}</div>
-              <p>Use this identifier when adding this computer through your internet relay.</p>
-              <button className="button button-secondary button-full" onClick={() => props.onCopy(props.host.host_id, "Host ID")}><Copy size={15} /> Copy Host ID</button>
-            </div>
-          </div>
-
-          <div className="section-row section-row-tight">
-            <div><div className="eyebrow">CONNECTION ADDRESSES</div><h2>Connect over your network</h2></div>
-          </div>
-          <div className="address-list">
-            {props.host.urls.map((url) => (
-              <div className="address-row" key={url}>
-                <span className="address-icon">{url.startsWith("http://") ? <Wifi size={16} /> : <Globe2 size={16} />}</span>
-                <span className="address-value">{url}</span>
-                <button className="icon-quiet" onClick={() => props.onCopy(url, "Address")} title="Copy address"><Copy size={15} /></button>
-              </div>
-            ))}
-          </div>
-
-          <div className="section-row section-row-tight trusted-heading">
-            <div><div className="eyebrow">ACCESS CONTROL</div><h2>Trusted devices <span className="inline-count">{props.host.trusted_devices.length}</span></h2></div>
-          </div>
-          <div className="trusted-list">
-            {props.host.trusted_devices.length === 0 ? (
-              <div className="trusted-empty"><ShieldCheck size={20} /><span>No devices paired yet. The first successful connection will appear here.</span></div>
-            ) : props.host.trusted_devices.map((device) => (
-              <div className="trusted-row" key={device.device_id}>
-                <div className="trusted-device-icon"><Laptop size={17} /></div>
-                <div className="trusted-device-meta"><strong>{device.name}</strong><span>Paired {device.paired_at ? new Date(device.paired_at * 1000).toLocaleDateString() : "recently"}</span></div>
-                <span className="trusted-tag"><Check size={12} /> TRUSTED</span>
-                <button className="revoke-button" onClick={() => props.onRevoke(device)}>Revoke</button>
-              </div>
-            ))}
-          </div>
+          <dl>
+            <dt>Host ID</dt><dd>{host.host_id}</dd>
+            <dt>Pairing code</dt><dd>{host.pairing_code}</dd>
+          </dl>
+          <button className="btn btn-primary" onClick={() => void copy()}><Copy size={14} />Copy both</button>
+          <button className="btn" onClick={props.openHost}>Paired devices and addresses</button>
+          <button className="btn btn-danger" disabled={props.busy} onClick={() => void toggle()}>Stop hosting</button>
         </>
       ) : (
-        <div className="host-setup-grid">
-          <SetupStep icon={<Network size={18} />} number="01" title="Start the host" text="Lumen starts its local streaming and pairing service on this computer." />
-          <SetupStep icon={<LockKeyhole size={18} />} number="02" title="Pair once" text="Use the temporary code on your viewer. Each trusted device receives its own revocable token." />
-          <SetupStep icon={<Zap size={18} />} number="03" title="Connect directly" text="Use your LAN address for the quickest path, or configure your own relay for internet access." />
-        </div>
+        <>
+          <p className="muted">Start hosting to control this computer from another one.</p>
+          <button className="btn btn-primary" disabled={props.busy} onClick={() => void toggle()}>Start hosting</button>
+        </>
       )}
-    </div>
+    </aside>
   );
 }
 
-function SetupStep(props: { icon: ReactNode; number: string; title: string; text: string }) {
-  return (
-    <div className="setup-step">
-      <div className="setup-step-icon">{props.icon}</div>
-      <div className="setup-step-number">{props.number}</div>
-      <h3>{props.title}</h3>
-      <p>{props.text}</p>
-    </div>
-  );
-}
-
-function SettingsPage(props: {
-  settings: Settings;
-  setSettings: (value: Settings) => void;
-  media: MediaInfo | null;
-  busy: boolean;
-  onSave: () => void;
-  onCheckMedia: () => void;
-}) {
-  const update = (patch: Partial<Settings>) => props.setSettings({ ...props.settings, ...patch });
-  return (
-    <div className="page-content">
-      <PageHeading eyebrow="PERSONALISE LUMEN" title="Preferences" subtitle="Tune how this computer hosts, captures and connects to other devices." />
-      <div className="settings-layout">
-        <div className="settings-column">
-          <section className="settings-card">
-            <div className="settings-card-heading"><div className="settings-card-icon"><Signal size={18} /></div><div><h2>Network</h2><p>Configure how this computer is reached.</p></div></div>
-            <div className="settings-field">
-              <label htmlFor="host-port">Host port</label>
-              <input id="host-port" type="number" min={1024} max={65535} value={props.settings.host_port} onChange={(event) => update({ host_port: Number(event.target.value) })} />
-              <span>Local host service port. Default: 47821.</span>
-            </div>
-            <div className="settings-field">
-              <label htmlFor="relay-url">Rendezvous relay URL</label>
-              <input id="relay-url" type="url" placeholder="https://relay.example.com" value={props.settings.relay_url} onChange={(event) => update({ relay_url: event.target.value })} />
-              <span>Use your own Lumen VPS relay for connections over the internet.</span>
-            </div>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-heading"><div className="settings-card-icon"><Monitor size={18} /></div><div><h2>Host permissions</h2><p>Choose what a connected viewer can do.</p></div></div>
-            <SettingToggle
-              checked={props.settings.allow_input}
-              onChange={(value) => update({ allow_input: value })}
-              title="Remote keyboard and mouse"
-              description="Allow a connected viewer to control this computer. The viewer must also enable control."
-            />
-            <SettingToggle
-              checked={props.settings.capture_audio}
-              onChange={(value) => update({ capture_audio: value })}
-              title="Stream system audio"
-              description="Include this computer's audio output in the remote session when supported."
-            />
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-heading"><div className="settings-card-icon"><SlidersHorizontal size={18} /></div><div><h2>Video quality</h2><p>Choose the capture width and encoder strategy.</p></div></div>
-            <div className="settings-field">
-              <label htmlFor="video-encoder">Video encoder</label>
-              <select id="video-encoder" value={props.settings.video_encoder} onChange={(event) => update({ video_encoder: event.target.value })}>
-                <option value="auto">Automatic (recommended)</option>
-                <option value="software">Software H.264</option>
-                <option value="nvenc">NVIDIA NVENC</option>
-                <option value="qsv">Intel Quick Sync</option>
-                <option value="amf">AMD AMF</option>
-                <option value="vaapi">Linux VAAPI</option>
-                <option value="videotoolbox">Apple VideoToolbox</option>
-              </select>
-              <span>Automatic mode probes available encoders and falls back to software.</span>
-            </div>
-            <div className="settings-field">
-              <label htmlFor="max-width">Maximum capture width</label>
-              <select id="max-width" value={props.settings.max_width} onChange={(event) => update({ max_width: Number(event.target.value) })}>
-                <option value={1280}>1280 px · 720p class</option>
-                <option value={1920}>1920 px · 1080p</option>
-                <option value={2560}>2560 px · 1440p</option>
-                <option value={3840}>3840 px · 4K</option>
-              </select>
-              <span>Actual resolution depends on the display and host capture backend.</span>
-            </div>
-          </section>
-          <div className="settings-actions"><span>Changes are stored on this computer.</span><button className="button button-primary" onClick={props.onSave} disabled={props.busy}><Check size={16} /> Save preferences</button></div>
-        </div>
-
-        <aside className="settings-side">
-          <div className="media-card">
-            <div className="media-card-top"><div className="media-icon"><Cpu size={18} /></div><span className="media-live">SYSTEM CHECK</span></div>
-            <h3>Media capabilities</h3>
-            <p>Check which video encoders and audio output devices this computer exposes to Lumen.</p>
-            <button className="button button-secondary button-full" onClick={props.onCheckMedia} disabled={props.busy}><Activity size={15} /> Run media check</button>
-            {props.media && (
-              <div className="media-results">
-                <MediaResult label="FFmpeg" value={props.media.ffmpeg ? props.media.ffmpeg.split(/[\\/]/).pop() || props.media.ffmpeg : "Not found"} />
-                <MediaResult label="Hardware encoders" value={props.media.hardware_encoders?.join(", ") || "None detected"} />
-                <MediaResult label="Audio output" value={props.media.audio_output || props.media.audio_error || "Not detected"} />
-              </div>
-            )}
-          </div>
-          <div className="privacy-card">
-            <ShieldCheck size={19} />
-            <h3>Your connection, your control.</h3>
-            <p>Media uses WebRTC DTLS-SRTP encryption. A TURN server only forwards encrypted packets when a direct connection cannot be established.</p>
-          </div>
-          <div className="help-card"><CircleHelp size={17} /><span>Host-side changes apply the next time hosting starts. Stop and start the host after saving.</span></div>
-        </aside>
-      </div>
-    </div>
-  );
-}
-
-function SettingToggle(props: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="setting-toggle-row">
-      <div><strong>{props.title}</strong><span>{props.description}</span></div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={props.checked}
-        className={"switch" + (props.checked ? " switch-on" : "")}
-        onClick={() => props.onChange(!props.checked)}
-      ><i /></button>
-    </div>
-  );
-}
-
-function MediaResult(props: { label: string; value: string }) {
-  return <div className="media-result"><span>{props.label}</span><strong>{props.value}</strong></div>;
-}
-
-function AddComputerModal(props: {
+function ComputerDialog(props: {
+  device: Device | null;
+  nearby: Nearby | null;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>, values: { name: string; address: string; host_id: string }) => void;
+  onSave: (values: { device_id: string; name: string; address: string; host_id: string; code: string }, andConnect: boolean) => void;
 }) {
-  const [name, setName] = useState("");
-  const [address, setAddress] = useState("");
-  const [hostId, setHostId] = useState("");
+  const [name, setName] = useState(props.device?.name ?? props.nearby?.name ?? "");
+  const [hostId, setHostId] = useState(props.device?.host_id ?? props.nearby?.host_id ?? "");
+  const [address, setAddress] = useState(props.device?.address ?? "");
+  const [code, setCode] = useState("");
+  const close = props.onClose;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    props.onSave({
+      device_id: props.device?.device_id ?? "",
+      name: name.trim(),
+      address: address.trim(),
+      host_id: hostId.trim().toLowerCase(),
+      code: code.trim()
+    }, !props.device);
+  };
+
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) props.onClose(); }}>
-      <form className="add-modal" onSubmit={(event) => props.onSubmit(event, { name, address, host_id: hostId })}>
-        <div className="modal-head">
-          <div><div className="eyebrow">DEVICE LIBRARY</div><h2>Add a computer</h2><p>Save a host on your network or through your Lumen relay.</p></div>
-          <button type="button" className="icon-quiet" onClick={props.onClose} aria-label="Close"><X size={18} /></button>
-        </div>
-        <div className="modal-fields">
-          <label>Computer name<input autoFocus required maxLength={64} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Gaming PC" /></label>
-          <label>Host or relay address<input required type="url" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="http://192.168.1.20:47821" /></label>
-          <label>Host ID <span className="optional-label">OPTIONAL · FOR RELAY CONNECTIONS</span><input value={hostId} onChange={(event) => setHostId(event.target.value)} maxLength={20} placeholder="e.g. a1b2c3d4e5f6" /></label>
-        </div>
-        <div className="modal-note"><LockKeyhole size={15} /> Pairing happens the first time you connect. Lumen never asks you to create an account.</div>
-        <div className="modal-actions"><button type="button" className="button button-secondary" onClick={props.onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={props.busy || !name.trim() || !address.trim()}><Plus size={16} /> Save computer</button></div>
+    <div className="backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
+      <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" onSubmit={submit}>
+        <header>
+          <h2 id="dialog-title">{props.device ? "Edit computer" : "Add a computer"}</h2>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={close}><X size={16} /></button>
+        </header>
+        <Field label="Name"><input type="text" autoFocus required maxLength={64} value={name} onChange={(e) => setName(e.target.value)} placeholder="Gaming PC" /></Field>
+        <Field label="Host ID" hint="Shown under “This computer” on the other machine."><input type="text" className="mono" maxLength={20} value={hostId} onChange={(e) => setHostId(e.target.value)} placeholder="a1b2c3d4e5f6" /></Field>
+        {!props.device && (
+          <Field label="Pairing code" hint="Needed the first time only. It changes once used."><input type="text" className="mono" maxLength={14} autoFocus={Boolean(props.nearby)} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="ABCD-EFGH-JKLM" /></Field>
+        )}
+        <details open={Boolean(address)}>
+          <summary>Advanced: LAN or relay address</summary>
+          <Field label="Address" hint="A LAN address connects without any relay. With a Host ID as well, leave this empty to use your relay."><input type="url" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="http://192.168.1.20:47821" /></Field>
+        </details>
+        <footer>
+          <button type="button" className="btn" onClick={close}>Cancel</button>
+          <button className="btn btn-primary" disabled={props.busy || !name.trim() || (!hostId.trim() && !address.trim())}>{props.device ? "Save" : "Save and connect"}</button>
+        </footer>
       </form>
     </div>
   );
 }
 
-export default App;
+function ThisComputer(props: {
+  host: HostStatus;
+  settings: Settings;
+  setHost: (host: HostStatus) => void;
+  busy: boolean;
+  run: Run;
+  notify: (text: string, error?: boolean) => void;
+}) {
+  const { host, run } = props;
+  const update = async (task: () => Promise<HostStatus>, success: string) => {
+    const next = await run(task, success);
+    if (next) props.setHost(next);
+  };
+  const copy = (value: string, label: string) =>
+    navigator.clipboard.writeText(value).then(() => props.notify(label + " copied."), () => props.notify("Clipboard is unavailable.", true));
+
+  const relayText = host.relay_state === "online" ? "Reachable over the internet"
+    : host.relay_state === "connecting" ? "Connecting to the relay…"
+      : host.relay_state === "off" ? "LAN only (no relay)" : host.relay_state;
+
+  return (
+    <>
+      <header className="page-head">
+        <h1>This computer</h1>
+        <button
+          className={"btn " + (host.running ? "btn-danger" : "btn-primary")}
+          disabled={props.busy}
+          onClick={() => void update(() => api<HostStatus>("POST", host.running ? "host/stop" : "host/start"), host.running ? "Hosting stopped." : "Hosting started.")}
+        >
+          {host.running ? "Stop hosting" : "Start hosting"}
+        </button>
+      </header>
+
+      {!host.running ? (
+        <div className="empty">
+          <h2>Hosting is off</h2>
+          <p>Start hosting to control this computer from another one. {props.settings.allow_input ? "" : "Viewers can only watch until you turn on remote control in Settings."}</p>
+        </div>
+      ) : (
+        <>
+          <div className="codes">
+            <div>
+              <span>Host ID</span>
+              <output>{host.host_id}</output>
+              <button className="btn" onClick={() => void copy(host.host_id, "Host ID")}><Copy size={14} />Copy</button>
+            </div>
+            <div>
+              <span>Pairing code</span>
+              <output>{host.pairing_code}</output>
+              <button className="btn" onClick={() => void copy(host.pairing_code, "Pairing code")}><Copy size={14} />Copy</button>
+              <button className="btn" disabled={props.busy} title="A new code is also made after each pairing. Paired devices stay paired." onClick={() => void update(() => api<HostStatus>("POST", "host/new-code"), "New pairing code created.")}>New code</button>
+            </div>
+          </div>
+          <div className="actions invite"><button className="btn btn-primary" onClick={() => void copy(`Lumen Host ID: ${host.host_id}\nPairing code: ${host.pairing_code}`, "Connection details")}><Copy size={14} />Copy both</button></div>
+          <p className="status-line"><i className={"dot " + (host.relay_state === "online" ? "online" : "")} />{relayText}</p>
+
+          <h2>LAN addresses</h2>
+          <ul className="list">
+            {host.urls.filter((url) => !url.includes("127.0.0.1")).map((url) => (
+              <li key={url} className="list-row">
+                <code className="grow">{url}</code>
+                <button className="btn btn-icon" aria-label={"Copy " + url} onClick={() => void copy(url, "Address")}><Copy size={14} /></button>
+              </li>
+            ))}
+          </ul>
+
+          <History run={run} />
+          <h2>Paired devices</h2>
+          {host.trusted_devices.length === 0 ? <p className="muted">None yet. A device appears here after it first connects.</p> : (
+            <ul className="list">
+              {host.trusted_devices.map((device) => (
+                <li key={device.device_id} className="list-row">
+                  <div className="grow"><strong>{device.name}</strong><span>Paired {new Date(device.paired_at * 1000).toLocaleDateString()}</span></div>
+                  <button className="btn btn-danger" disabled={props.busy} onClick={async () => {
+                    await run(() => api("DELETE", "host/trusted/" + encodeURIComponent(device.device_id)), "Access removed for " + device.name + ".");
+                    const next = await run(() => api<HostStatus>("GET", "host"));
+                    if (next) props.setHost(next);
+                  }}>Revoke</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function SettingsPage(props: { settings: Settings; busy: boolean; run: Run; onSaved: (next: Settings) => void }) {
+  const [draft, setDraft] = useState(props.settings);
+  const [relayTest, setRelayTest] = useState("");
+  const [media, setMedia] = useState<Media | null>(null);
+  const set = (patch: Partial<Settings>) => setDraft((current) => ({ ...current, ...patch }));
+  const changed = JSON.stringify(draft) !== JSON.stringify(props.settings);
+  const relayUrl = draft.relay_mode === "custom" ? draft.relay_url : draft.official_relay_url;
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    const next = await props.run(() => api<Settings>("PUT", "settings", draft), "Settings saved.");
+    if (next) { setDraft(next); props.onSaved(next); }
+  };
+
+  const testRelay = async () => {
+    setRelayTest("Testing…");
+    const result = await props.run(() => api<{ latency_ms: number; relaying: boolean }>("POST", "relay/test", { url: relayUrl }));
+    setRelayTest(result ? `${result.latency_ms} ms · ${result.relaying ? "can relay the stream if needed" : "signalling only, no stream relay"}` : "");
+  };
+
+  return (
+    <form onSubmit={(event) => void save(event)}>
+      <header className="page-head">
+        <h1>Settings</h1>
+        <div className="actions">
+          {changed && <button type="button" className="btn" onClick={() => setDraft(props.settings)}>Discard</button>}
+          <button className="btn btn-primary" disabled={!changed || props.busy}>Save changes</button>
+        </div>
+      </header>
+
+      <div className="settings-grid">
+      <UpdateSection run={props.run} />
+      <StartupSection run={props.run} onStartOnBoot={async () => {
+        if (props.settings.autostart_host) return;
+        const next = await props.run(() => api<Settings>("PUT", "settings", { ...props.settings, autostart_host: true }));
+        if (next) { set({ autostart_host: true }); props.onSaved(next); }
+      }} />
+
+      <Section title="Connection" note="The relay introduces your two computers. The stream goes directly between them (IPv6 or UDP hole punching) and only passes through the relay if that fails.">
+        <div className="choices" role="radiogroup" aria-label="Relay">
+          {([
+            ["official", "Lumen relay", "Free, shared, nothing to set up"],
+            ["custom", "My own relay", "A server you run, ideally close to you"],
+            ["off", "LAN only", "No internet connections"]
+          ] as const).map(([value, title, text]) => (
+            <label key={value} className="choice">
+              <input type="radio" name="relay" checked={draft.relay_mode === value} onChange={() => { set({ relay_mode: value }); setRelayTest(""); }} />
+              <strong>{title}</strong><span>{text}</span>
+            </label>
+          ))}
+        </div>
+        {draft.relay_mode === "custom" && (
+          <Field label="Relay address" hint="Use the same address on both computers. See deploy/README.md to host one."><input type="url" required value={draft.relay_url} onChange={(e) => set({ relay_url: e.target.value })} placeholder="https://relay.example.com" /></Field>
+        )}
+        {draft.relay_mode === "official" && !draft.official_relay_url && <p className="warn">No shared relay address is set in this build.</p>}
+        {draft.relay_mode !== "off" && relayUrl && (
+          <div className="actions"><button type="button" className="btn" disabled={props.busy} onClick={() => void testRelay()}>Test relay</button><span className="muted">{relayTest}</span></div>
+        )}
+      </Section>
+
+      <Section title="Hosting" note="Applied immediately on save. A connected viewer is disconnected.">
+        <Field label="Computer name"><input type="text" maxLength={64} value={draft.host_name} onChange={(e) => set({ host_name: e.target.value })} placeholder={draft.default_host_name} /></Field>
+        <Check checked={draft.autostart_host} onChange={(v) => set({ autostart_host: v })} label="Start hosting when Lumen opens" />
+        <Check checked={draft.allow_input} onChange={(v) => set({ allow_input: v })} label="Allow remote control and clipboard" hint="Off means viewers can only watch." />
+        <Check checked={draft.capture_audio} onChange={(v) => set({ capture_audio: v })} label="Stream this computer's sound" />
+      </Section>
+
+      <Section title="Stream quality" note="The limits and defaults for this computer. Viewers can change them during a session.">
+        <div className="columns">
+          <Field label="Maximum resolution"><select value={draft.max_width} onChange={(e) => set({ max_width: Number(e.target.value) })}>
+            <option value={1280}>720p</option><option value={1920}>1080p</option><option value={2560}>1440p</option><option value={3840}>4K</option><option value={7680}>Native</option>
+          </select></Field>
+          <Field label="Maximum frame rate"><select value={draft.fps} onChange={(e) => set({ fps: Number(e.target.value) })}>
+            {[30, 60, 90, 120].map((v) => <option key={v} value={v}>{v} fps</option>)}
+          </select></Field>
+          <Field label="Starting bitrate"><select value={draft.bitrate_kbps} onChange={(e) => set({ bitrate_kbps: Number(e.target.value) })}>
+            {[5, 10, 15, 25, 40, 60, 100].map((v) => <option key={v} value={v * 1000}>{v} Mbps</option>)}
+          </select></Field>
+          <Field label="Encoder"><select value={draft.video_encoder} onChange={(e) => set({ video_encoder: e.target.value })}>
+            <option value="auto">Automatic</option><option value="nvenc">NVIDIA NVENC</option><option value="qsv">Intel Quick Sync</option><option value="amf">AMD AMF</option><option value="vaapi">Linux VAAPI</option><option value="videotoolbox">Apple VideoToolbox</option><option value="software">Software (x264)</option>
+          </select></Field>
+        </div>
+        <div className="actions"><button type="button" className="btn" disabled={props.busy} onClick={async () => {
+          const result = await props.run(() => api<Media>("GET", "media"));
+          if (result) setMedia(result);
+        }}>Check my hardware</button></div>
+        {media && (
+          <p className="muted">
+            GPU encoders in FFmpeg: {media.hardware_encoders?.join(", ") || "none"}. Sound output: {media.audio_output || media.audio_error || "not found"}.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Network port">
+        <Field label="Host port" hint="Used for LAN connections. Default 47821."><input type="number" min={1024} max={65535} value={draft.host_port} onChange={(e) => set({ host_port: Number(e.target.value) })} /></Field>
+      </Section>
+      </div>
+    </form>
+  );
+}
+
+type AppPrefs = Awaited<ReturnType<Window["lumen"]["appPrefs"]>>;
+
+function StartupSection(props: { run: Run; onStartOnBoot: () => void }) {
+  const [prefs, setPrefs] = useState<AppPrefs | null>(null);
+  const { run } = props;
+  useEffect(() => { void run(() => window.lumen.appPrefs()).then((value) => value && setPrefs(value)); }, [run]);
+
+  const change = async (patch: Partial<AppPrefs>) => {
+    const next = await run(() => window.lumen.appPrefs(patch), "Saved.");
+    if (next) setPrefs(next);
+    if (patch.startOnBoot) props.onStartOnBoot();
+  };
+
+  if (!prefs) return null;
+  return (
+    <Section title="Startup and tray" note="These apply as soon as you change them.">
+      <Check checked={prefs.startOnBoot} onChange={(v) => void change({ startOnBoot: v })} label="Start Lumen when I log in" hint="Opens quietly in the tray and starts hosting." />
+      <Check checked={prefs.closeToTray} onChange={(v) => void change({ closeToTray: v })} label="Keep running in the tray when I close the window" />
+      <Check checked={prefs.notifications} onChange={(v) => void change({ notifications: v })} label="Notify me when someone connects or disconnects" />
+      {prefs.blankSupported && (
+        <Check checked={prefs.blankScreen} onChange={(v) => void change({ blankScreen: v })} label="Blank this computer's screen while someone is connected" hint="People in the room see black; the viewer sees normally. It comes back when they disconnect." />
+      )}
+    </Section>
+  );
+}
+
+type Visit = { id: string; name: string; how: string; started: number; ended: number | null };
+
+function History(props: { run: Run }) {
+  const [visits, setVisits] = useState<Visit[]>([]);
+
+  useEffect(() => {
+    const poll = () => api<Visit[]>("GET", "history").then(setVisits).catch(() => undefined);
+    void poll();
+    const id = window.setInterval(() => void poll(), 4000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const length = (visit: Visit) => {
+    if (visit.ended === null) return "still open";
+    const minutes = Math.round((visit.ended - visit.started) / 60);
+    return minutes < 1 ? "under a minute" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  };
+
+  return (
+    <>
+      <h2>Connection history</h2>
+      {visits.length === 0 ? <p className="muted">Nobody has connected yet.</p> : (
+        <>
+          <ul className="list history">
+            {visits.map((visit) => (
+              <li key={visit.id} className="list-row">
+                <div className="grow">
+                  <strong>{visit.name}</strong>
+                  <span>{new Date(visit.started * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}, {length(visit)}. {visit.how}.</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="actions invite">
+            <button className="btn" onClick={async () => { if (await props.run(() => api("DELETE", "history"), "History cleared.")) setVisits([]); }}>Clear history</button>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+type Update = Awaited<ReturnType<Window["lumen"]["updates"]>>;
+
+function UpdateSection(props: { run: Run }) {
+  const [update, setUpdate] = useState<Update | null>(null);
+
+  useEffect(() => {
+    const poll = () => window.lumen.updates().then(setUpdate).catch(() => undefined);
+    void poll();
+    const id = window.setInterval(() => void poll(), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  if (!update) return null;
+  const text = {
+    idle: "", checking: "Checking…", latest: "You have the newest version.",
+    downloading: `Downloading ${update.version ?? ""}: ${update.percent ?? 0}%`,
+    ready: `Version ${update.version} is ready to install.`,
+    error: "Could not check: " + (update.message ?? "unknown error"),
+    manual: "This copy cannot update itself. Install the Setup .exe or .deb to get automatic updates."
+  }[update.state];
+  const act = async (action: "check" | "install") => {
+    const next = await props.run(() => window.lumen.updates(action));
+    if (next) setUpdate(next);
+  };
+
+  return (
+    <Section title="Updates" note={"You are on version " + update.current + "."}>
+      <p role="status">{text || "Lumen checks by itself every few hours."}</p>
+      <div className="actions">
+        {update.state === "ready" ? (
+          <button type="button" className="btn btn-primary" onClick={() => void act("install")}>Restart to update</button>
+        ) : update.state === "manual" ? (
+          <button type="button" className="btn" onClick={() => void props.run(() => window.lumen.openExternal("https://github.com/Vortex7171/Lumen/releases/latest"))}>Open downloads</button>
+        ) : (
+          <button type="button" className="btn" disabled={update.state === "checking" || update.state === "downloading"} onClick={() => void act("check")}>Check for updates</button>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+function Section(props: { title: string; note?: string; children: ReactNode }) {
+  return (
+    <section className="section">
+      <div><h2>{props.title}</h2>{props.note && <p>{props.note}</p>}</div>
+      <div className="section-body">{props.children}</div>
+    </section>
+  );
+}
+
+function Field(props: { label: string; hint?: string; children: ReactNode }) {
+  return <label className="field"><span>{props.label}</span>{props.children}{props.hint && <small>{props.hint}</small>}</label>;
+}
+
+function Check(props: { checked: boolean; onChange: (value: boolean) => void; label: string; hint?: string }) {
+  return (
+    <label className="check">
+      <input type="checkbox" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} />
+      <span>{props.label}{props.hint && <small>{props.hint}</small>}</span>
+    </label>
+  );
+}

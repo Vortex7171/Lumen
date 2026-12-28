@@ -16,7 +16,13 @@ if [[ -e .env ]]; then
   exit 1
 fi
 
-read -r -p "Public relay hostname (for example lumen.example.com): " DOMAIN
+read -r -p "Relay hostname (leave blank if you do not own a domain): " DOMAIN
+if [[ -z "$DOMAIN" ]]; then
+  # sslip.io resolves a name such as 203-0-113-5.sslip.io to that IP, so HTTPS still works.
+  PUBLIC_IP="$(curl -4 -fsS https://api.ipify.org)"
+  DOMAIN="${PUBLIC_IP//./-}.sslip.io"
+  echo "Using $DOMAIN"
+fi
 DOMAIN="${DOMAIN,,}"
 if [[ ! "$DOMAIN" =~ ^[a-z0-9.-]+$ || "$DOMAIN" == .* || "$DOMAIN" == *. ]]; then
   echo "Enter a valid DNS hostname."
@@ -40,7 +46,7 @@ TURN_REALM=lumen
 TURN_SHARED_SECRET=$TURN_SECRET
 RELAY_CODE_PEPPER=$RELAY_PEPPER
 TURN_MIN_PORT=49160
-TURN_MAX_PORT=49200
+TURN_MAX_PORT=49660
 TURN_CREDENTIAL_TTL=3600
 STUN_URLS=stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302
 MAX_HOSTS=10000
@@ -56,7 +62,7 @@ echo
 echo "Required inbound firewall ports:"
 echo "  TCP 80,443       HTTPS signalling and certificate validation"
 echo "  UDP/TCP 3478     TURN control"
-echo "  UDP 49160-49200  TURN media relay range"
+echo "  UDP 49160-49660  TURN media relay range"
 echo "  TCP 22           SSH (keep your existing SSH rule)"
 echo
 docker compose config >/dev/null

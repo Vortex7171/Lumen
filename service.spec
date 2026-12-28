@@ -1,4 +1,5 @@
 # Build the small local control-plane service bundled inside the Electron app.
+import os
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -15,7 +16,11 @@ for package in (
     "websockets",
     "soundcard",
     "imageio_ffmpeg",
+    "pyautogui",
+    "pyperclip",
+    "Xlib",
     "cryptography",
+    "evdev",
 ):
     try:
         package_datas, package_bins, package_hidden = collect_all(package)
@@ -36,6 +41,12 @@ hiddenimports += [
     "aiortc.rtcdtlstransport",
     "cryptography.hazmat.bindings._rust",
 ]
+
+sender = "native/target/release/lumen-sender" + (".exe" if sys.platform == "win32" else "")
+if os.path.isfile(sender):
+    binaries.append((sender, "."))
+elif sys.platform != "darwin":
+    raise SystemExit("Build the video sender first: cargo build --release --manifest-path native/Cargo.toml")
 
 analysis = Analysis(
     ["run_desktop_service.py"],

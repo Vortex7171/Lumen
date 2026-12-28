@@ -1,121 +1,96 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0e14" />
-  <meta name="description" content="Lumen — fast, local-first remote desktop streaming." />
-  <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="/static/lumen-mark.svg" />
-  <link rel="stylesheet" href="/static/styles.css" />
-  <title>Lumen · Remote session</title>
-  <script>
-    if (new URLSearchParams(location.search).get("embedded") === "1") {
-      document.documentElement.classList.add("electron-session");
-    }
-  </script>
-  <style>
-    .hidden { display: none !important; }
-    html.electron-session, html.electron-session body { width:100%;height:100%;overflow:hidden;background:#080b12; }
-    html.electron-session .app-shell { width:100%;max-width:none;min-height:100vh;padding:0; }
-    html.electron-session .topbar, html.electron-session .footer { display:none !important; }
-    html.electron-session main { flex:1;min-height:0;display:flex; }
-    html.electron-session .home-view { width:100%;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px;background:radial-gradient(ellipse at 50% 20%,#17223a 0,transparent 58%),#080b12; }
-    html.electron-session .hero-copy, html.electron-session .feature-strip { display:none !important; }
-    html.electron-session .connect-card { width:min(480px,100%);margin:0;padding:30px;background:linear-gradient(145deg,#151e2d,#101722);border:1px solid #2c3b53;border-radius:15px;box-shadow:0 28px 90px #0009; }
-    html.electron-session .card-heading h2 { font-size:21px; }
-    html.electron-session .stream-view:not(.hidden) { width:100%;height:100vh;min-height:0;display:flex !important;flex-direction:column;padding:0;background:#080b12; }
-    html.electron-session .stream-toolbar { min-height:66px;padding:0 22px;display:flex;align-items:center;justify-content:space-between;gap:15px;background:#0d131e;border-bottom:1px solid #202b3b; }
-    html.electron-session .stream-device { display:flex;align-items:center;gap:10px; }
-    html.electron-session .stream-device strong, html.electron-session .stream-device span { display:block; }
-    html.electron-session .stream-device strong { color:#e7edf8;font-size:12px; }
-    html.electron-session .stream-device span { margin-top:4px;color:#8593a9;font-size:9px; }
-    html.electron-session .stream-actions { display:flex;align-items:center;gap:9px; }
-    html.electron-session .icon-button, html.electron-session .disconnect-button { min-height:31px;border:1px solid #33425a;border-radius:7px;background:#172233;color:#cbd7eb;padding:0 11px;font-size:9px;cursor:pointer; }
-    html.electron-session .disconnect-button { border-color:#61404a;background:#2c1d27;color:#f0b2b9; }
-    html.electron-session .volume-control { display:flex;align-items:center;gap:8px;color:#91a0b6;font-size:9px; }
-    html.electron-session .volume-control input { width:82px;accent-color:#91aaff; }
-    html.electron-session .control-toggle { display:flex;align-items:center;gap:6px;color:#aab8cd;font-size:9px; }
-    html.electron-session .control-toggle input { accent-color:#91aaff; }
-    html.electron-session .video-stage { position:relative;flex:1;min-height:0;width:100%;display:grid;place-items:center;overflow:hidden;border:0;border-radius:0;background:#05070c; }
-    html.electron-session #remote-video { width:100%;height:100%;max-height:100%;object-fit:contain;background:#05070c; }
-    html.electron-session .stream-placeholder { position:absolute;display:flex;flex-direction:column;align-items:center;gap:10px;color:#e3eaf7;text-align:center; }
-    html.electron-session .stream-placeholder span { color:#8290a6;font-size:10px; }
-    html.electron-session .stream-footer { min-height:34px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #1e2735;background:#0d131e;color:#74839a;font-size:8px; }
-    html.electron-session .stats-panel { position:absolute;right:16px;top:16px;padding:12px;border:1px solid #34435d;border-radius:8px;background:rgba(9,14,23,.9);color:#c3d0e7;font:9px/1.7 "SFMono-Regular",Consolas,monospace;white-space:pre; }
-    html.electron-session .stream-error { position:absolute;left:50%;top:50%;width:min(440px,calc(100% - 32px));transform:translate(-50%,-50%);padding:17px;border:1px solid #69424b;border-radius:10px;background:#21151d;color:#f0c2c7;font-size:11px;line-height:1.6; }
-    @media(max-width:720px) {
-      html.electron-session .stream-toolbar { align-items:flex-start;padding:12px;flex-direction:column; }
-      html.electron-session .stream-actions { width:100%;flex-wrap:wrap; }
-    }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#03060D">
+  <title>Lumen session</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="viewer.css">
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <a class="brand" href="/" aria-label="Lumen"><span class="brand-mark"><img src="/static/lumen-mark.svg" alt="" width="31" height="31" /></span><span>Lumen</span></a>
-      <div class="topbar-right">
-        <span class="version-tag">REMOTE SESSION</span>
-        <span id="service-indicator" class="service-indicator"><i></i> Checking service</span>
-      </div>
-    </header>
-    <main>
-      <section id="home-view" class="home-view">
-        <div class="hero-copy">
-          <div class="eyebrow"><span class="eyebrow-line"></span> YOUR DESKTOP, ANYWHERE</div>
-          <h1>Connect to<br /><span>your computer.</span></h1>
-          <p class="hero-subtitle">A private, direct-first remote desktop session.</p>
+  <main id="connect-view" class="connect">
+    <form id="connect-form" class="connect-card" autocomplete="off">
+      <h1 id="connect-title">Connect to a computer</h1>
+      <p id="connect-hint">Enter the Host ID and pairing code shown in Lumen on the other computer.</p>
+      <label id="host-field">Host ID<input id="host-id" type="text" spellcheck="false" maxlength="20" placeholder="a1b2c3d4e5f6"></label>
+      <label id="code-field">Pairing code<input id="access-code" type="text" spellcheck="false" maxlength="14" placeholder="ABCD-EFGH-JKLM"></label>
+      <p id="connect-error" class="error-text" role="alert" hidden></p>
+      <button class="btn btn-primary" type="submit">Connect</button>
+    </form>
+  </main>
+
+  <main id="stream-view" class="stream" hidden>
+    <video id="video" autoplay playsinline muted></video>
+    <div id="overlay-status" class="overlay-status" role="status"><div class="spinner"></div><strong id="status-text">Connecting</strong><button id="cancel-button" class="btn" type="button">Cancel</button></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <div id="stats" class="stats" hidden></div>
+    <div id="cursor" class="cursor" hidden><svg viewBox="0 0 12 18" aria-hidden="true"><path d="M1 1v13l3.5-3 2.3 5.5 2.4-1-2.3-5.3H11z" fill="#F2F2F2" stroke="#03060D"/></svg></div>
+
+    <button id="fab" class="fab" type="button" title="Lumen menu (Ctrl+Shift+L). Drag to move." aria-label="Lumen menu">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 6h5v15h11v5H8z" fill="#F2F2F2"/><path d="M16 6h8v8z" fill="#9BBFB5"/></svg>
+    </button>
+
+    <aside id="panel" class="panel" hidden aria-label="Session settings">
+      <header>
+        <div><h2 id="peer-name">Remote computer</h2><p id="route">Negotiating route</p></div>
+        <button id="panel-close" class="btn" type="button">Close</button>
+      </header>
+
+      <section>
+        <h3>Display</h3>
+        <div class="segments" aria-label="Quality presets">
+          <button class="btn" type="button" data-preset="1280,60,8">Low latency</button>
+          <button class="btn" type="button" data-preset="1920,60,20">Balanced</button>
+          <button class="btn" type="button" data-preset="7680,60,50">Sharpest</button>
         </div>
-        <div class="connect-card">
-          <div class="card-heading">
-            <div><div class="card-eyebrow">SECURE CONNECTION</div><h2>Connect to a computer</h2></div>
-            <div class="connection-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
-          </div>
-          <div id="local-notice" class="local-notice hidden">
-            <span class="notice-icon">⌂</span><div><strong>Local host detected</strong><span>This computer is available directly over your network.</span></div>
-          </div>
-          <form id="connect-form" autocomplete="off">
-            <label for="host-id" id="host-id-label">HOST ID</label>
-            <input id="host-id" name="host-id" type="text" inputmode="text" spellcheck="false" placeholder="e.g. a1b2c3d4e5f6" maxlength="20" required />
-            <label for="access-code" id="access-code-label">PAIRING CODE · FIRST CONNECTION</label>
-            <input id="access-code" name="access-code" type="text" inputmode="text" spellcheck="false" placeholder="ABCD-EFGH-JKLM" maxlength="14" required />
-            <div class="form-footnote"><span class="lock-icon">⌑</span> Enter the one-time pairing code shown on the host computer.</div>
-            <button class="primary-button" id="connect-button" type="submit"><span>Connect securely</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h12m-5-5 5 5-5 5"/></svg></button>
-          </form>
-          <div class="connect-divider"><span></span><b>OR</b><span></span></div>
-          <button id="direct-button" class="secondary-button" type="button"><span class="wifi-icon">⌁</span> Connect directly over LAN</button>
-          <p class="card-smallprint">Only connect to computers you own or have permission to access.</p>
-        </div>
-        <div class="feature-strip">
-          <div class="feature"><span class="feature-icon">⌁</span><div><strong>Direct first</strong><span>Fast local streaming</span></div></div>
-          <div class="feature"><span class="feature-icon">↗</span><div><strong>Internet relay</strong><span>Encrypted TURN fallback</span></div></div>
-          <div class="feature"><span class="feature-icon">◇</span><div><strong>Private</strong><span>No Lumen account required</span></div></div>
+        <div id="monitors" class="segments"></div>
+        <label>Resolution<select id="max-width">
+          <option value="1280">720p</option><option value="1920">1080p</option>
+          <option value="2560">1440p</option><option value="3840">4K</option><option value="7680">Native</option>
+        </select></label>
+        <label>Frame rate<select id="fps"><option>30</option><option>60</option><option>90</option><option>120</option></select></label>
+        <label>Bitrate <output id="bitrate-value"></output><input id="bitrate" type="range" min="2" max="100" step="1" value="15"></label>
+        <label class="row"><input id="auto-bitrate" type="checkbox" checked> Lower bitrate when the network struggles</label>
+        <label>Scaling<select id="fit"><option value="contain">Fit to window</option><option value="cover">Fill window</option><option value="none">Actual pixels</option></select></label>
+      </section>
+
+      <section>
+        <h3>Sound</h3>
+        <label class="row"><input id="audio-on" type="checkbox" checked> Play remote audio</label>
+        <label>Volume<input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
+      </section>
+
+      <section id="input-section">
+        <h3>Keyboard and mouse</h3>
+        <p id="input-note" class="note" hidden>This computer only allows viewing. Turn on remote control in its Lumen settings.</p>
+        <label class="row"><input id="control" type="checkbox" checked> Control this computer</label>
+        <label>Mouse mode<select id="mouse-mode"><option value="auto">Automatic (captures in games)</option><option value="desktop">Always desktop</option><option value="game">Always game (locked)</option></select></label>
+        <label>Game mouse speed <output id="sensitivity-value"></output><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+        <div class="grid">
+          <button class="btn" type="button" data-combo="MetaLeft">Windows key</button>
+          <button class="btn" type="button" data-combo="AltLeft,Tab">Alt + Tab</button>
+          <button class="btn" type="button" data-combo="AltLeft,F4">Alt + F4</button>
+          <button class="btn" type="button" data-combo="ControlLeft,ShiftLeft,Escape">Task manager</button>
+          <button class="btn" type="button" id="clip-send">Send my clipboard</button>
+          <button class="btn" type="button" id="clip-get">Copy their clipboard</button>
         </div>
       </section>
 
-      <section id="stream-view" class="stream-view hidden">
-        <div class="stream-toolbar">
-          <div class="stream-device"><span class="online-dot"></span><div><strong id="stream-name">Remote computer</strong><span id="stream-route">Establishing secure connection…</span></div></div>
-          <div class="stream-actions">
-            <label class="volume-control" for="audio-volume"><span>Volume</span><input id="audio-volume" type="range" min="0" max="1" step="0.05" value="1" disabled /></label>
-            <button id="audio-mute-button" class="icon-button audio-button" type="button" title="Toggle audio" disabled>Enable audio</button>
-            <label class="control-toggle"><input id="control-enabled" type="checkbox" /><span>Control</span></label>
-            <button id="stats-button" class="icon-button" type="button" title="Toggle statistics">Stats</button>
-            <button id="fullscreen-button" class="icon-button" type="button" title="Fullscreen">Fullscreen</button>
-            <button id="disconnect-button" class="disconnect-button" type="button">Disconnect</button>
-          </div>
+      <section>
+        <h3>Session</h3>
+        <label class="row"><input id="show-stats" type="checkbox"> Performance bar at the top</label>
+        <div class="grid">
+          <button id="fullscreen" class="btn" type="button">Fullscreen</button>
+          <button id="screenshot" class="btn" type="button">Screenshot</button>
+          <button id="send-file" class="btn" type="button">Send files</button>
+          <input id="file-input" type="file" multiple hidden>
+          <button id="disconnect" class="btn btn-danger" type="button">Disconnect</button>
         </div>
-        <div class="video-stage" id="video-stage">
-          <video id="remote-video" autoplay playsinline></video>
-          <div id="stream-placeholder" class="stream-placeholder"><div class="spinner"></div><strong>Connecting to computer</strong><span>Negotiating a secure direct or relayed session…</span></div>
-          <div id="stats-panel" class="stats-panel hidden"></div>
-          <div id="stream-error" class="stream-error hidden"></div>
-        </div>
-        <div class="stream-footer"><span id="stream-status">Connecting</span><span>ESC to exit fullscreen</span></div>
+        <p class="note">Ctrl+Shift+L opens this menu. Ctrl+Shift+M releases the mouse. Ctrl+Shift+F toggles fullscreen. Ctrl+Shift+S shows the performance bar. Drop files on the picture to send them. A connected gamepad works automatically.</p>
       </section>
-    </main>
-    <footer class="footer"><span>LUMEN <span class="footer-muted">· PRIVATE REMOTE DESKTOP</span></span><span>Encrypted media transport</span></footer>
-  </div>
-  <script src="/static/app.js" defer></script>
+    </aside>
+  </main>
+  <script src="app.js" defer></script>
 </body>
 </html>

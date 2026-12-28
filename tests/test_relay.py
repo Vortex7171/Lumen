@@ -7,7 +7,7 @@ from lumen.config import RelayConfig
 from lumen.relay import RelayRuntime, create_relay_app
 
 
-CODE = "ABCD-EFGH-JKLM"
+AUTH = {"mode": "pair", "nonce": "0" * 32, "proof": "1" * 64}
 HOST_ID = "a1b2c3d4e5f6"
 
 
@@ -40,13 +40,13 @@ def test_health_and_static_client_are_served():
 def test_host_and_client_exchange_offer_answer_messages():
     app = create_relay_app(relay_config())
     with TestClient(app) as client, client.websocket_connect("/v1/signal/host") as host:
-            host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
-            assert host.receive_json() == {"type": "registered", "host_id": HOST_ID}
+            host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "protocol": 2})
+            assert host.receive_json() == {"type": "registered", "host_id": HOST_ID, "protocol": 2}
             with client.websocket_connect("/v1/signal/client") as viewer:
                 viewer.send_json({
                     "op": "join",
                     "host_id": HOST_ID,
-                    "access_code": CODE,
+                    "auth": AUTH,
                     "device_id": "viewer-device-01",
                     "device_name": "Test Viewer",
                 })
@@ -59,29 +59,25 @@ def test_host_and_client_exchange_offer_answer_messages():
                 assert peer_joined["peer_id"] == joined["peer_id"]
                 assert peer_joined["device_id"] == "viewer-device-01"
                 assert peer_joined["device_name"] == "Test Viewer"
-                host.send_json({
-                    "type": "device_trusted",
-                    "peer_id": joined["peer_id"],
-                    "device_id": "viewer-device-01",
-                    "token": "trusted-token-for-test-device",
-                })
-                assert viewer.receive_json()["type"] == "device_trusted"
+                assert peer_joined["auth"] == AUTH
                 host.send_json({"type": "offer", "peer_id": joined["peer_id"], "sdp": "test-offer", "sdp_type": "offer"})
                 assert viewer.receive_json()["sdp"] == "test-offer"
-                viewer.send_json({"type": "answer", "sdp": "test-answer"})
+                viewer.send_json({"type": "answer", "sdp": "test-answer", "mac": "abc"})
                 answer = host.receive_json()
                 assert answer["type"] == "answer"
                 assert answer["peer_id"] == joined["peer_id"]
                 assert answer["sdp"] == "test-answer"
+                assert answer["mac"] == "abc"
 
 
-def test_wrong_access_code_is_rejected():
-    with TestClient(create_relay_app(relay_config())) as client, client.websocket_connect("/v1/signal/host") as host:
-            host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
-            assert host.receive_json()["type"] == "registered"
-            with client.websocket_connect("/v1/signal/client") as viewer:
-                viewer.send_json({"op": "join", "host_id": HOST_ID, "access_code": "WXYZ-QRST-UVWX"})
-                assert viewer.receive_json()["type"] == "error"
+def test_outdated_hosts_and_viewers_are_told_to_update():
+    with TestClient(create_relay_app(relay_config())) as client:
+        with client.websocket_connect("/v1/signal/host") as host:
+            host.send_json({"op": "register", "host_id": HOST_ID, "access_code": "ABCD-EFGH-JKLM"})
+            assert "out of date" in host.receive_json()["message"]
+        with client.websocket_connect("/v1/signal/client") as viewer:
+            viewer.send_json({"op": "join", "host_id": HOST_ID, "device_id": "viewer-device-01"})
+            assert "out of date" in viewer.receive_json()["message"]
 
 
 def test_turn_credentials_are_ephemeral_and_stun_is_preserved():
@@ -107,13 +103,13 @@ def test_turn_media_relay_can_be_forced_for_internet_sessions():
 
     config = replace(relay_config(), force_media_relay=True)
     with TestClient(create_relay_app(config)) as client, client.websocket_connect("/v1/signal/host") as host:
-            host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "access_code": CODE})
+            host.send_json({"op": "register", "host_id": HOST_ID, "name": "Test PC", "protocol": 2})
             assert host.receive_json()["type"] == "registered"
             with client.websocket_connect("/v1/signal/client") as viewer:
                 viewer.send_json({
                     "op": "join",
                     "host_id": HOST_ID,
-                    "access_code": CODE,
+                    "auth": AUTH,
                     "device_id": "viewer-device-01",
                     "device_name": "Test Viewer",
                 })

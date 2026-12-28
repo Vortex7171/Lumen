@@ -5,22 +5,29 @@ import ipaddress
 import json
 import logging
 import os
+import secrets
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
-from .config import HostConfig
-from .security import normalize_code, secure_equal, code_digest
-from .trust import DeviceTrustStore
+from . import __version__, e2e
+from .config import HostConfig, new_access_code
+from .discovery import start_responder
+from .files import FileReceiver
+from .gamepad import VirtualGamepad
+from .history import ConnectionHistory
+from .native import NativePeer, create_native_video, sender_path
+from .remote_input import InputController, read_clipboard, write_clipboard
+from .trust import DeviceTrustStore, valid_device_id
 
 logger = logging.getLogger("lumen.host")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -72,25 +79,103 @@ class HostRuntime:
     def __init__(self, config: HostConfig, trust_store: DeviceTrustStore | None = None) -> None:
         self.config = config
         self.peers: dict[str, Any] = {}
+        self.controllers: dict[str, InputController] = {}
+        self.cursor_tasks: dict[str, asyncio.Task] = {}
         self.lock = asyncio.Lock()
         self.remote_task: asyncio.Task | None = None
         self.remote_ws: Any = None
         self.remote_send_lock = asyncio.Lock()
         self.started_at = time.time()
-        self.local_code_digest = code_digest(config.access_code, b"lumen-local-v1")
+        self.relay_state = "connecting" if config.relay_url else "off"
         self.trust_store = trust_store or DeviceTrustStore()
+        self.access_code = config.access_code
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.history = ConnectionHistory(self.trust_store.directory)
+        self.failures: list[float] = []
 
-    def authorize_device(
-        self, device_id: str, device_name: str, device_token: str = "", access_code: str = ""
-    ) -> tuple[bool, str | None]:
-        """Authorize a saved device, or pair a new one with the current host code."""
-        if self.trust_store.is_trusted(device_id, device_token):
-            return True, None
-        normalized = normalize_code(access_code)
-        supplied = code_digest(normalized, b"lumen-local-v1")
-        if normalized and secure_equal(self.local_code_digest, supplied):
-            return True, self.trust_store.pair(device_id, device_name)
-        return False, None
+    async def authenticate(self, device_id: str, device_name: str, auth: Any) -> dict[str, Any] | str:
+        """Check a viewer's join proof. Returns the session, or why it was refused."""
+        if not isinstance(auth, dict) or not valid_device_id(device_id) or not e2e.valid_nonce(auth.get("nonce")):
+            return "Update Lumen on both computers: this version uses a new, encrypted sign-in."
+        now = time.monotonic()
+        self.failures = [stamp for stamp in self.failures if now - stamp < 60]
+        if len(self.failures) >= 10:
+            return "Too many failed attempts. Try again in one minute."
+        client_nonce = auth["nonce"]
+        pairing = auth.get("mode") == "pair"
+        if pairing:
+            key = await asyncio.to_thread(e2e.pairing_key, self.access_code, client_nonce)
+        else:
+            key = self.trust_store.key_for(device_id)
+        if key is None or not e2e.verify(key, auth.get("proof"), "join", device_id, client_nonce):
+            self.failures.append(now)
+            if pairing:
+                return "The pairing code is incorrect. Check the code shown on the other computer."
+            return "This device is not paired. Enter the pairing code shown by the host to pair it."
+        return {
+            "key": key,
+            "client_nonce": client_nonce,
+            "host_nonce": secrets.token_hex(16),
+            "offer": "",
+            "device": (device_id, device_name),
+            "pair": (device_id, device_name, self.access_code) if pairing else None,
+        }
+
+    def signed_sender(
+        self, peer_id: str, session: dict[str, Any], send: Callable[[dict[str, Any]], Awaitable[None]]
+    ) -> Callable[[dict[str, Any]], Awaitable[None]]:
+        """Sign the offer on its way out, so the viewer knows its fingerprint is really ours."""
+        self.sessions[peer_id] = session
+
+        async def signed(payload: dict[str, Any]) -> None:
+            if payload.get("type") == "offer":
+                session["offer"] = payload["sdp"]
+                payload = {
+                    **payload,
+                    "nonce": session["host_nonce"],
+                    "mac": e2e.sign(
+                        session["key"], "offer", session["client_nonce"], session["host_nonce"], payload["sdp"]
+                    ),
+                }
+            await send(payload)
+
+        return signed
+
+    def confirm_answer(self, peer_id: str, sdp: str, mac: object) -> None:
+        """Only an answer signed by the same viewer may set up the encrypted connection."""
+        session = self.sessions.get(peer_id)
+        if session is None or not session["offer"] or not e2e.verify(
+            session["key"], mac, "answer",
+            session["client_nonce"], session["host_nonce"], session["offer"], sdp,
+        ):
+            raise ValueError("The viewer's reply could not be verified")
+        if session["pair"]:
+            device_id, device_name, code = session["pair"]
+            if code != self.access_code:
+                raise ValueError("That pairing code has already been used")
+            key = e2e.device_key(session["key"], device_id, session["client_nonce"])
+            self.trust_store.add(device_id, device_name, key)
+            session["pair"] = None
+            self._rotate_code()
+            how = "Paired with code"
+        else:
+            how = "Paired device"
+        if "history" not in session:
+            session["history"] = self.history.start(*session["device"], how)
+
+    def _rotate_code(self) -> None:
+        """A pairing code works once. A code fixed by LUMEN_ACCESS_CODE stays as it is."""
+        if os.getenv("LUMEN_ACCESS_CODE", "").strip():
+            return
+        self.access_code = new_access_code()
+        path = self.trust_store.directory / "pairing-code"
+        try:
+            path.write_text(self.access_code + "\n", encoding="utf-8")
+            if os.name != "nt":
+                path.chmod(0o600)
+        except OSError:
+            logger.warning("Could not save the new pairing code", exc_info=True)
+        logger.info("A device was paired; a new pairing code was created")
 
     async def close(self) -> None:
         if self.remote_task:
@@ -100,7 +185,16 @@ class HostRuntime:
         async with self.lock:
             peers = list(self.peers.values())
             self.peers.clear()
+        for task in self.cursor_tasks.values():
+            task.cancel()
+        self.cursor_tasks.clear()
+        for controller in self.controllers.values():
+            controller.close()
+        self.controllers.clear()
         for pc in peers:
+            for sender in pc.getSenders():
+                if sender.track:
+                    sender.track.stop()
             with suppress(Exception):
                 await pc.close()
 
@@ -118,7 +212,8 @@ class HostRuntime:
     ) -> None:
         try:
             from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender
-            from .capture import DesktopAudioTrack, create_video_track
+
+            from .capture import DesktopAudioTrack, StreamSettings, create_video_track
         except ImportError as exc:
             await send({"type": "error", "peer_id": peer_id, "message": f"Streaming engine unavailable: {exc}"})
             return
@@ -140,48 +235,53 @@ class HostRuntime:
                             credential=server.get("credential"),
                         )
                     )
-            pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=rtc_servers))
-            self.peers[peer_id] = pc
+            # Reserve the session while the capture method is being chosen.
+            self.peers[peer_id] = pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=rtc_servers))
 
         video_track = None
         audio_track = None
         audio_error = ""
         try:
-            video_track = create_video_track(self.config.max_width, self.config.video_encoder)
-            if getattr(video_track, "hardware_encoder", None):
+            settings = StreamSettings(
+                max_width=self.config.max_width,
+                fps=self.config.fps,
+                bitrate_kbps=self.config.bitrate_kbps,
+            )
+            binary = sender_path()
+            native_video = None
+            if binary:
+                try:
+                    native_video = await asyncio.to_thread(create_native_video, settings, self.config.video_encoder)
+                except Exception:
+                    logger.warning("Direct capture is unavailable", exc_info=True)
+            if native_video:
+                await pc.close()
+                pc = NativePeer(binary, ice_servers or [])
+                pc.video = video_track = native_video
+                async with self.lock:
+                    self.peers[peer_id] = pc
+            else:
+                video_track = await asyncio.to_thread(
+                    create_video_track, settings, self.config.video_encoder
+                )
                 video_transceiver = pc.addTransceiver(video_track, direction="sendonly")
                 h264_codecs = [
                     codec
                     for codec in RTCRtpSender.getCapabilities("video").codecs
                     if codec.mimeType.lower() == "video/h264"
                 ]
-                if not h264_codecs:
-                    raise RuntimeError(
-                        "The WebRTC client does not expose an H.264 decoder. "
-                        "Use Automatic or Software encoding instead."
-                    )
                 video_transceiver.setCodecPreferences(h264_codecs)
-            else:
-                pc.addTrack(video_track)
             if self.config.capture_audio:
                 try:
-                    audio_track = DesktopAudioTrack.create()
-                    pc.addTrack(audio_track)
+                    audio_track = await asyncio.to_thread(DesktopAudioTrack.create)
+                    if native_video:
+                        pc.audio = audio_track
+                    else:
+                        pc.addTrack(audio_track)
                 except Exception as exc:
                     audio_error = str(exc)[:240]
                     logger.warning("System audio capture is unavailable: %s", audio_error)
-            channel = pc.createDataChannel("input", ordered=True)
-
-            @channel.on("message")
-            def on_input(message: str | bytes) -> None:
-                if not self.config.allow_input or not isinstance(message, str) or len(message) > 2048:
-                    return
-                try:
-                    payload = json.loads(message)
-                    if isinstance(payload, dict):
-                        asyncio.create_task(asyncio.to_thread(_apply_input, payload))
-                except Exception:
-                    logger.debug("Ignored invalid input event", exc_info=True)
+            self._open_control_channel(peer_id, pc, video_track)
 
             @pc.on("connectionstatechange")
             async def on_connection_state_change() -> None:
@@ -200,14 +300,126 @@ class HostRuntime:
                     "input_available": self.config.allow_input,
                     "audio_available": audio_track is not None,
                     "audio_error": audio_error,
-                    "video_encoder": getattr(video_track, "hardware_encoder", "software"),
+                    "video_encoder": video_track.encoder,
                 }
             )
         except Exception as exc:
             logger.exception("Could not create streaming offer")
-            await self.drop_peer(peer_id)
+            if video_track:
+                video_track.stop()
             with suppress(Exception):
                 await send({"type": "error", "peer_id": peer_id, "message": f"Could not start screen capture: {str(exc)[:160]}"})
+            await self.drop_peer(peer_id)
+
+    def _open_control_channel(self, peer_id: str, pc: Any, video_track: Any) -> None:
+        """Carry input, clipboard and live stream settings between viewer and host."""
+        from .capture import list_monitors
+
+        channel = pc.createDataChannel("input", ordered=True)
+        controller = InputController()
+        self.controllers[peer_id] = controller
+        gamepad = VirtualGamepad()
+        if self.config.allow_input:
+            files = pc.createDataChannel("files", ordered=True)
+            receiver = FileReceiver()
+
+            @files.on("message")
+            def on_file(message: str | bytes) -> None:
+                reply = receiver.message(message)
+                if reply and files.readyState == "open":
+                    files.send(json.dumps(reply))
+
+            files.on("close", receiver.close)
+
+        channel.on("close", gamepad.close)
+        try:
+            monitors = list_monitors()
+        except Exception:
+            logger.warning("Could not list displays", exc_info=True)
+            monitors = []
+
+        def send(payload: dict[str, Any]) -> None:
+            if channel.readyState == "open":
+                channel.send(json.dumps(payload))
+
+        def send_state() -> None:
+            current = video_track.settings
+            send({
+                "type": "state",
+                "monitors": monitors,
+                "monitor": current.monitor,
+                "max_width": current.max_width,
+                "fps": current.fps,
+                "bitrate_kbps": current.bitrate_kbps,
+                "limits": {"max_width": self.config.max_width, "fps": self.config.fps},
+                "encoder": video_track.encoder,
+                "allow_input": self.config.allow_input,
+            })
+
+        async def follow_cursor() -> None:
+            last = None
+            while channel.readyState != "closed" and self.controllers.get(peer_id) is controller:
+                current = next(
+                    (m for m in monitors if m["id"] == video_track.settings.monitor), None
+                )
+                if current and channel.readyState == "open" and channel.bufferedAmount < 4096:
+                    try:
+                        position = await controller.cursor(current)
+                    except Exception:  # noqa: BLE001 - no pointer access on this desktop
+                        logger.debug("Cursor position unavailable", exc_info=True)
+                        return
+                    if position != last:
+                        send(position)
+                        last = position
+                await asyncio.sleep(1 / 30)
+
+        def on_open() -> None:
+            send_state()
+            self.cursor_tasks[peer_id] = asyncio.create_task(follow_cursor())
+
+        channel.on("open", on_open)
+
+        @channel.on("message")
+        async def on_message(message: str | bytes) -> None:
+            if not isinstance(message, str) or len(message) > 100_000:
+                return
+            try:
+                payload = json.loads(message)
+                event = payload.get("event")
+                if event == "hello":
+                    send_state()
+                elif event == "config":
+                    changes = {
+                        key: int(payload[key])
+                        for key in ("monitor", "max_width", "fps", "bitrate_kbps")
+                        if key in payload
+                    }
+                    for key, limit in (("max_width", self.config.max_width), ("fps", self.config.fps)):
+                        if key in changes:
+                            changes[key] = min(changes[key], limit)
+                    if "monitor" in changes and changes["monitor"] not in {m["id"] for m in monitors}:
+                        del changes["monitor"]
+                    video_track.configure(**changes)
+                    send_state()
+                elif not self.config.allow_input:
+                    return
+                elif event == "clipboard_set":
+                    await asyncio.to_thread(write_clipboard, str(payload.get("value", "")))
+                elif event == "clipboard_get":
+                    send({"type": "clipboard", "value": await asyncio.to_thread(read_clipboard)})
+                elif event == "pad":
+                    problem = gamepad.update(list(payload["buttons"])[:17], list(payload["axes"])[:4])
+                    if problem:
+                        send({"type": "notice", "message": problem})
+                elif event == "release":
+                    controller.release_all()
+                else:
+                    current = next(
+                        (m for m in monitors if m["id"] == video_track.settings.monitor), None
+                    )
+                    controller.submit(payload, current)
+            except Exception:
+                logger.debug("Ignored invalid control message", exc_info=True)
 
     async def accept_answer(self, peer_id: str, sdp: str, sdp_type: str = "answer") -> None:
         async with self.lock:
@@ -221,10 +433,21 @@ class HostRuntime:
     async def drop_peer(self, peer_id: str) -> None:
         async with self.lock:
             pc = self.peers.pop(peer_id, None)
+            controller = self.controllers.pop(peer_id, None)
+            session = self.sessions.pop(peer_id, None)
+            if session and "history" in session:
+                self.history.end(session["history"])
+            task = self.cursor_tasks.pop(peer_id, None)
+        if task:
+            task.cancel()
+        if controller:
+            controller.close()
         if pc is not None:
+            for sender in pc.getSenders():
+                if sender.track:
+                    sender.track.stop()
             with suppress(Exception):
                 await pc.close()
-
     async def remote_loop(self) -> None:
         if not self.config.relay_url:
             return
@@ -246,15 +469,18 @@ class HostRuntime:
                                 "op": "register",
                                 "host_id": self.config.host_id,
                                 "name": self.config.name,
-                                "access_code": self.config.access_code,
+                                "protocol": e2e.PROTOCOL,
                             }
                         )
                     )
                     first = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                     if first.get("type") != "registered":
                         raise RuntimeError(first.get("message", "Relay rejected registration"))
+                    if first.get("protocol") != e2e.PROTOCOL:
+                        raise RuntimeError("The relay is out of date. Update it to the latest release.")
                     logger.info("Registered with relay as %s", self.config.host_id)
                     delay = 2.0
+                    self.relay_state = "online"
                     async for raw in ws:
                         if not isinstance(raw, str) or len(raw) > 256 * 1024:
                             continue
@@ -262,43 +488,35 @@ class HostRuntime:
                         kind = message.get("type")
                         peer_id = str(message.get("peer_id", ""))
                         if kind == "peer_joined":
-                            authorized, issued_token = self.authorize_device(
+                            session = await self.authenticate(
                                 str(message.get("device_id", "")),
                                 str(message.get("device_name", "Lumen device")),
-                                str(message.get("device_token", "")),
-                                str(message.get("access_code", "")),
+                                message.get("auth"),
                             )
-                            if not authorized:
-                                await self.send_remote({
-                                    "type": "error",
-                                    "peer_id": peer_id,
-                                    "message": "This device is not paired. Enter the pairing code shown by the host to pair it.",
-                                })
+                            if isinstance(session, str):
+                                await self.send_remote({"type": "error", "peer_id": peer_id, "message": session})
                                 await self.send_remote({"type": "peer_closed", "peer_id": peer_id})
                                 continue
-                            if issued_token:
-                                await self.send_remote({
-                                    "type": "device_trusted",
-                                    "peer_id": peer_id,
-                                    "device_id": str(message.get("device_id", "")),
-                                    "token": issued_token,
-                                })
                             await self.start_peer(
                                 peer_id,
-                                self.send_remote,
+                                self.signed_sender(peer_id, session, self.send_remote),
                                 message.get("ice_servers", []),
                             )
                         elif kind == "answer":
                             try:
+                                self.confirm_answer(peer_id, str(message.get("sdp", "")), message.get("mac"))
                                 await self.accept_answer(peer_id, message.get("sdp", ""), message.get("sdp_type", "answer"))
                             except Exception as exc:
                                 logger.warning("Rejected remote answer: %s", exc)
+                                await self.send_remote({"type": "error", "peer_id": peer_id, "message": str(exc)[:200]})
+                                await self.drop_peer(peer_id)
                         elif kind == "peer_left":
                             await self.drop_peer(peer_id)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 logger.warning("Relay connection lost: %s", exc)
+                self.relay_state = f"Cannot reach the relay: {str(exc)[:120]}"
             finally:
                 self.remote_ws = None
                 async with self.lock:
@@ -309,33 +527,12 @@ class HostRuntime:
             delay = min(30.0, delay * 1.8)
 
 
-def _apply_input(payload: dict[str, Any]) -> None:
-    """Apply a small allow-listed input protocol; only enabled by explicit host flag."""
-    try:
-        import pyautogui
+def add_asset_route(app: FastAPI, name: str, media_type: str) -> None:
+    """Serve viewer files at the root so the same relative links work from disk and over HTTP."""
 
-        event = payload.get("event")
-        if event == "move":
-            x = max(0, min(1, float(payload.get("x", 0))))
-            y = max(0, min(1, float(payload.get("y", 0))))
-            width, height = pyautogui.size()
-            pyautogui.moveTo(int(x * (width - 1)), int(y * (height - 1)), duration=0)
-        elif event == "click" and payload.get("button") in {"left", "right", "middle"}:
-            pyautogui.click(button=payload["button"])
-        elif event == "scroll":
-            pyautogui.scroll(max(-8, min(8, int(payload.get("delta", 0)))))
-        elif event == "key" and payload.get("key") in {
-            "enter", "escape", "tab", "backspace", "delete", "space", "up", "down", "left", "right",
-            "home", "end", "pageup", "pagedown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
-            "f9", "f10", "f11", "f12", "shift", "ctrl", "alt", "meta",
-        }:
-            pyautogui.press(payload["key"])
-        elif event == "text":
-            value = str(payload.get("value", ""))[:128]
-            if value.isprintable():
-                pyautogui.write(value, interval=0)
-    except Exception:
-        logger.debug("Remote input could not be applied on this desktop", exc_info=True)
+    @app.get(f"/{name}", include_in_schema=False)
+    async def asset():
+        return FileResponse(STATIC_DIR / name, media_type=media_type)
 
 
 def create_host_app(
@@ -348,13 +545,19 @@ def create_host_app(
     async def lifespan(app: FastAPI):
         if config.relay_url:
             runtime.remote_task = asyncio.create_task(runtime.remote_loop(), name="lumen-relay")
+        responder = None
+        if config.bind not in {"127.0.0.1", "::1"}:
+            responder = await start_responder(config.host_id, config.name, config.port)
         yield
+        if responder:
+            responder.close()
         await runtime.close()
 
     app = FastAPI(title="Lumen Host", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+        app.mount("/fonts", StaticFiles(directory=STATIC_DIR / "fonts", check_dir=False), name="fonts")
 
     @app.get("/")
     async def index():
@@ -363,6 +566,9 @@ def create_host_app(
     @app.get("/manifest.webmanifest")
     async def manifest():
         return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    for asset, media in (("app.js", "text/javascript"), ("viewer.css", "text/css"), ("theme.css", "text/css")):
+        add_asset_route(app, asset, media)
 
     @app.get("/api/info")
     async def info():
@@ -395,31 +601,17 @@ def create_host_app(
             message = json.loads(raw)
             device_id = str(message.get("device_id", ""))
             device_name = str(message.get("device_name", "Lumen device"))
-            authorized, issued_token = runtime.authorize_device(
-                device_id,
-                device_name,
-                str(message.get("device_token", "")),
-                str(message.get("access_code", "")),
-            )
-            if not authorized:
-                await websocket.send_json({
-                    "type": "error",
-                    "message": "This device is not paired. Enter the pairing code shown by the host to pair it.",
-                })
+            session = await runtime.authenticate(device_id, device_name, message.get("auth"))
+            if isinstance(session, str):
+                await websocket.send_json({"type": "error", "message": session})
                 await websocket.close(code=1008)
                 return
-            if issued_token:
-                await websocket.send_json({
-                    "type": "device_trusted",
-                    "device_id": device_id,
-                    "token": issued_token,
-                })
             await websocket.send_json({"type": "joined", "host_name": config.name, "ice_servers": []})
 
             async def send(payload: dict[str, Any]) -> None:
                 await websocket.send_json(payload)
 
-            await runtime.start_peer(peer_id, send, [])
+            await runtime.start_peer(peer_id, runtime.signed_sender(peer_id, session, send), [])
             while True:
                 raw = await websocket.receive_text()
                 if len(raw) > 256 * 1024:
@@ -427,12 +619,13 @@ def create_host_app(
                     return
                 packet = json.loads(raw)
                 if packet.get("type") == "answer":
+                    runtime.confirm_answer(peer_id, str(packet.get("sdp", "")), packet.get("mac"))
                     await runtime.accept_answer(peer_id, str(packet.get("sdp", "")), str(packet.get("sdp_type", "answer")))
                 elif packet.get("type") == "close":
                     break
         except WebSocketDisconnect:
             pass
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with suppress(Exception):
                 await websocket.close(code=1008)
         except Exception as exc:

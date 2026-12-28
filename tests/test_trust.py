@@ -1,40 +1,22 @@
+import pytest
+
 from lumen.trust import DeviceTrustStore
 
-
-def test_pairing_issues_a_per_device_token_and_persists_digest(tmp_path):
-    first = DeviceTrustStore(tmp_path)
-    token = first.pair("device-123456", "Laptop")
-
-    assert len(token) >= 32
-    assert first.is_trusted("device-123456", token)
-    assert not first.is_trusted("another-device", token)
-    assert not first.is_trusted("device-123456", token + "wrong")
-
-    reloaded = DeviceTrustStore(tmp_path)
-    assert reloaded.is_trusted("device-123456", token)
-    assert reloaded.list_devices() == [
-        {
-            "device_id": "device-123456",
-            "name": "Laptop",
-            "paired_at": reloaded.list_devices()[0]["paired_at"],
-        }
-    ]
+KEY = bytes(range(32))
 
 
-def test_revoking_a_device_invalidates_its_token(tmp_path):
+def test_paired_device_keys_persist_and_can_be_revoked(tmp_path):
+    DeviceTrustStore(tmp_path).add("device-123456", "Laptop", KEY)
     store = DeviceTrustStore(tmp_path)
-    token = store.pair("device-123456", "Laptop")
-
+    assert store.key_for("device-123456") == KEY
+    assert store.key_for("another-device") is None
+    assert [item["name"] for item in store.list_devices()] == ["Laptop"]
+    assert "key" not in store.list_devices()[0]
     assert store.revoke("device-123456")
-    assert not store.is_trusted("device-123456", token)
+    assert store.key_for("device-123456") is None
     assert not store.revoke("device-123456")
 
 
 def test_device_ids_are_validated(tmp_path):
-    store = DeviceTrustStore(tmp_path)
-    try:
-        store.pair("../bad", "Bad device")
-    except ValueError as exc:
-        assert "device ID" in str(exc)
-    else:
-        raise AssertionError("invalid device ID should be rejected")
+    with pytest.raises(ValueError, match="device ID"):
+        DeviceTrustStore(tmp_path).add("../bad", "Bad device", KEY)
