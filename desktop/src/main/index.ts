@@ -102,22 +102,53 @@ function updateTray(state: HostState): void {
 let lastState = "";
 let updateReady = "";
 
+type UpdateState = {
+  state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error" | "manual";
+  current: string; version?: string; percent?: number; message?: string;
+};
+
+let update: UpdateState = { state: "idle", current: app.getVersion() };
+
+const setUpdate = (next: Omit<UpdateState, "current">) => { update = { ...next, current: app.getVersion() }; };
+
 // Only installed builds can replace themselves; the zip and tar.gz downloads cannot.
+function canSelfUpdate(): boolean {
+  if (isDevelopment) return false;
+  if (process.platform === "win32") return fs.existsSync(path.join(path.dirname(process.execPath), "Uninstall Lumen.exe"));
+  return process.platform === "linux" && fs.existsSync(path.join(process.resourcesPath, "package-type"));
+}
+
 function checkForUpdates(): void {
-  if (isDevelopment || process.platform === "darwin") return;
+  if (!canSelfUpdate()) {
+    setUpdate({ state: "manual" });
+    return;
+  }
+  if (update.state === "checking" || update.state === "downloading" || update.state === "ready") return;
+  setUpdate({ state: "checking" });
+  void updater.autoUpdater.checkForUpdates().catch(() => undefined);
+}
+
+function startUpdates(): void {
+  if (!canSelfUpdate()) {
+    setUpdate({ state: "manual" });
+    return;
+  }
   const { autoUpdater } = updater;
   // The Linux package asks for a password, so there it only installs when the user chooses to.
   autoUpdater.autoInstallOnAppQuit = process.platform === "win32";
-  autoUpdater.on("error", (error) => console.info("Update check failed:", error.message));
+  autoUpdater.on("error", (error) => setUpdate({ state: "error", message: error.message.split("\n")[0].slice(0, 200) }));
+  autoUpdater.on("update-not-available", () => setUpdate({ state: "latest" }));
+  autoUpdater.on("update-available", (info) => setUpdate({ state: "downloading", version: info.version, percent: 0 }));
+  autoUpdater.on("download-progress", (progress) => setUpdate({ state: "downloading", version: update.version, percent: Math.round(progress.percent) }));
   autoUpdater.on("update-downloaded", (info) => {
     updateReady = info.version;
-    notify(`Lumen ${info.version} is ready. Choose "Restart to update" from the tray icon.`);
+    setUpdate({ state: "ready", version: info.version });
+    notify(`Lumen ${info.version} is ready. Restart from Settings or the tray icon to update.`);
     lastState = "";
     void watchHost();
   });
-  const check = () => void autoUpdater.checkForUpdates().catch(() => undefined);
-  check();
-  setInterval(check, 6 * 60 * 60 * 1000);
+  checkForUpdates();
+  setInterval(checkForUpdates, 6 * 60 * 60 * 1000);
 }
 
 function installUpdate(): void {
@@ -383,6 +414,12 @@ ipcMain.handle("lumen:open-external", async (_event, address: string) => {
 
 ipcMain.handle("lumen:app-prefs", (_event, patch?: Partial<AppPrefs>) => patch ? writePrefs(patch) : readPrefs());
 
+ipcMain.handle("lumen:updates", (_event, action?: string) => {
+  if (action === "check") checkForUpdates();
+  if (action === "install" && updateReady) installUpdate();
+  return update;
+});
+
 Menu.setApplicationMenu(null);
 
 // A second launch just brings the running copy forward.
@@ -401,7 +438,7 @@ app.whenReady().then(async () => {
     if (readPrefs().startOnBoot) applyStartOnBoot(true);
     setInterval(() => void watchHost(), 3000);
     void watchHost();
-    checkForUpdates();
+    startUpdates();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.error("Lumen startup failed:", error);

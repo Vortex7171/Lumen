@@ -17,6 +17,8 @@
   let files = null;
   let sending = false;
   let lastPad = "";
+  let hostCaptured = false;
+  let releasing = false;
   let statsTimer = null;
   let retries = 0;
   let allowInput = false;
@@ -86,6 +88,7 @@
     socket = pc = channel = files = null;
     sending = false;
     lastPad = "";
+    hostCaptured = false;
     remoteCursor = null;
     adapted = null;
     badSeconds = goodSeconds = 0;
@@ -97,7 +100,7 @@
   function showConnect(error = "") {
     wanted = false;
     teardown();
-    if (document.pointerLockElement) document.exitPointerLock();
+    unlockMouse();
     stream.hidden = true;
     $("panel").hidden = true;
     $("connect-view").hidden = false;
@@ -231,11 +234,38 @@
   const controlling = () => allowInput && $("control").checked && !stream.hidden && $("panel").hidden;
   const sendInput = (payload) => { if (controlling()) send(payload); };
 
+  // Games hide the pointer and want movement, not positions. "Automatic" follows the other computer.
+  const relative = () => $("mouse-mode").value === "game" || ($("mouse-mode").value === "auto" && hostCaptured);
+
+  function lockMouse() {
+    if (document.pointerLockElement === video) return;
+    const plain = () => video.requestPointerLock()?.catch?.(() => {});
+    // Raw movement, without this computer's pointer acceleration, where the system offers it.
+    video.requestPointerLock({ unadjustedMovement: true })?.catch?.((error) => { if (error.name === "NotSupportedError") plain(); });
+  }
+
+  function unlockMouse() {
+    if (!document.pointerLockElement) return;
+    releasing = true;
+    document.exitPointerLock();
+  }
+
+  function followCapture(captured) {
+    if (captured === hostCaptured) return;
+    hostCaptured = captured;
+    updateControlUi();
+    if ($("mouse-mode").value !== "auto" || !controlling()) return;
+    if (!captured) return unlockMouse();
+    lockMouse();
+    setTimeout(() => { if (hostCaptured && !document.pointerLockElement) toast("Click the picture to capture your mouse."); }, 300);
+  }
+
   function updateControlUi() {
     $("input-note").hidden = allowInput;
     $("input-section").querySelectorAll("input, select, button").forEach((item) => { item.disabled = !allowInput; });
     stream.classList.toggle("controlling", allowInput && $("control").checked);
-    stream.classList.toggle("desktop-mouse", $("mouse-mode").value === "desktop");
+    stream.classList.toggle("desktop-mouse", !relative());
+    $("sensitivity-value").textContent = Number($("sensitivity").value).toFixed(2) + "×";
   }
 
   function onHostMessage({ data }) {
@@ -246,6 +276,7 @@
     }
     if (message.type === "cursor") {
       remoteCursor = message;
+      followCapture(Boolean(message.captured));
       drawCursor();
       return;
     }
@@ -273,14 +304,15 @@
   }
 
   // Stream and viewer preferences persist between sessions.
-  const preferences = ["max-width", "fps", "bitrate", "fit", "volume", "mouse-mode", "audio-on", "control", "show-stats", "auto-bitrate"];
+  const preferences = ["max-width", "fps", "bitrate", "fit", "volume", "mouse-mode", "sensitivity", "audio-on", "control", "show-stats", "auto-bitrate"];
   for (const id of preferences) {
     const element = $(id);
-    const saved = store.get("lumen-pref-" + id, null);
+    // Older versions saved "desktop" as the mouse mode, which would switch off automatic capture.
+    const saved = id === "mouse-mode" ? store.get("lumen-pref-mouse", null) : store.get("lumen-pref-" + id, null);
     if (saved !== null) {
       if (element.type === "checkbox") element.checked = saved === "1"; else element.value = saved;
     }
-    element.addEventListener("change", () => store.set("lumen-pref-" + id, element.type === "checkbox" ? (element.checked ? "1" : "0") : element.value));
+    element.addEventListener("change", () => store.set("lumen-pref-" + (id === "mouse-mode" ? "mouse" : id), element.type === "checkbox" ? (element.checked ? "1" : "0") : element.value));
   }
 
   function applySettings() {
@@ -386,7 +418,7 @@
 
   // Shown only when your own pointer is not already sitting on the remote one.
   function drawCursor() {
-    const needed = remoteCursor?.visible && (!controlling() || document.pointerLockElement === video);
+    const needed = remoteCursor?.visible && !remoteCursor.captured && (!controlling() || document.pointerLockElement === video);
     $("cursor").hidden = !needed;
     if (!needed) return;
     const { box, width, height, scale } = pictureBox();
@@ -474,7 +506,7 @@
   function togglePanel(open = $("panel").hidden) {
     send({ event: "release" });
     $("panel").hidden = !open;
-    if (open && document.pointerLockElement) document.exitPointerLock();
+    if (open) unlockMouse();
     if (open) $("panel-close").focus(); else video.focus();
   }
 
@@ -512,20 +544,32 @@
     pendingMove = null;
   };
 
+  let restX = 0;
+  let restY = 0;
   video.addEventListener("pointermove", (event) => {
     if (document.pointerLockElement === video) {
-      pendingMove = { event: "rel", dx: (pendingMove?.dx || 0) + event.movementX, dy: (pendingMove?.dy || 0) + event.movementY };
-    } else if ($("mouse-mode").value === "desktop") {
-      pendingMove = { event: "move", ...picturePoint(event) };
-    } else return;
+      // Send at once: waiting for the next frame would add lag to aiming.
+      const sensitivity = Number($("sensitivity").value);
+      restX += event.movementX * sensitivity;
+      restY += event.movementY * sensitivity;
+      const dx = Math.trunc(restX);
+      const dy = Math.trunc(restY);
+      restX -= dx;
+      restY -= dy;
+      if (dx || dy) sendInput({ event: "rel", dx, dy });
+      return;
+    }
+    // A captured pointer must never be sent positions: games read the jump as a wild camera swing.
+    if (relative()) return;
+    pendingMove = { event: "move", ...picturePoint(event) };
     if (!moveFrame) moveFrame = requestAnimationFrame(flushMove);
   });
   video.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     video.focus();
     if (!controlling() || !BUTTONS[event.button]) return;
-    if ($("mouse-mode").value === "game" && document.pointerLockElement !== video) {
-      video.requestPointerLock();
+    if (relative() && document.pointerLockElement !== video) {
+      lockMouse();
       return;
     }
     if (document.pointerLockElement !== video) {
@@ -563,7 +607,7 @@
       if (!down || event.repeat) return;
       send({ event: "release" });
       if (event.code === "KeyL") togglePanel();
-      if (event.code === "KeyM" && document.pointerLockElement) document.exitPointerLock();
+      if (event.code === "KeyM") unlockMouse();
       if (event.code === "KeyF") toggleFullscreen();
       if (event.code === "KeyS") $("show-stats").click();
       return;
@@ -594,7 +638,18 @@
   fab.addEventListener("click", (event) => { if (event.detail === 0) togglePanel(); });
 
   $("screenshot").onclick = screenshot;
-  document.addEventListener("pointerlockchange", drawCursor);
+  document.addEventListener("pointerlockchange", () => {
+    drawCursor();
+    if (document.pointerLockElement) return;
+    const byUs = releasing;
+    releasing = false;
+    // Escape frees the mouse without ever reaching the page, so pass it on to the game's menu.
+    if (!byUs && hostCaptured) setTimeout(() => {
+      if (!document.hasFocus()) return;
+      sendInput({ event: "key", code: "Escape", down: true });
+      sendInput({ event: "key", code: "Escape", down: false });
+    }, 60);
+  });
   window.addEventListener("resize", drawCursor);
   document.querySelectorAll("[data-preset]").forEach((button) => {
     button.onclick = () => {
@@ -623,7 +678,7 @@
     resetAdapted();
     send({ event: "config", bitrate_kbps: Number($("bitrate").value) * 1000 });
   });
-  for (const id of ["fit", "bitrate", "show-stats", "control", "mouse-mode"]) $(id).addEventListener("input", applyView);
+  for (const id of ["fit", "bitrate", "show-stats", "control", "mouse-mode", "sensitivity"]) $(id).addEventListener("input", applyView);
   for (const id of ["audio-on", "volume"]) $(id).addEventListener("input", applySound);
   document.querySelectorAll("[data-combo]").forEach((button) => {
     button.onclick = () => {

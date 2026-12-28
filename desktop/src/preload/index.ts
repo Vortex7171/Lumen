@@ -20,6 +20,12 @@ const lumenApi = {
   appPrefs(patch?: Partial<{ startOnBoot: boolean; closeToTray: boolean; notifications: boolean }>) {
     return ipcRenderer.invoke("lumen:app-prefs", patch) as Promise<{ startOnBoot: boolean; closeToTray: boolean; notifications: boolean }>;
   },
+  updates(action?: "check" | "install") {
+    return ipcRenderer.invoke("lumen:updates", action) as Promise<{
+      state: "idle" | "checking" | "latest" | "downloading" | "ready" | "error" | "manual";
+      current: string; version?: string; percent?: number; message?: string;
+    }>;
+  },
   openExternal(address: string): Promise<{ opened: boolean }> {
     return ipcRenderer.invoke("lumen:open-external", address) as Promise<{ opened: boolean }>;
   }

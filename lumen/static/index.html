@@ -65,7 +65,8 @@
         <h3>Keyboard and mouse</h3>
         <p id="input-note" class="note" hidden>This computer only allows viewing. Turn on remote control in its Lumen settings.</p>
         <label class="row"><input id="control" type="checkbox" checked> Control this computer</label>
-        <label>Mouse mode<select id="mouse-mode"><option value="desktop">Desktop (pointer follows yours)</option><option value="game">Game (locked, relative)</option></select></label>
+        <label>Mouse mode<select id="mouse-mode"><option value="auto">Automatic (captures in games)</option><option value="desktop">Always desktop</option><option value="game">Always game (locked)</option></select></label>
+        <label>Game mouse speed <output id="sensitivity-value"></output><input id="sensitivity" type="range" min="0.25" max="3" step="0.05" value="1"></label>
         <div class="grid">
           <button class="btn" type="button" data-combo="MetaLeft">Windows key</button>
           <button class="btn" type="button" data-combo="AltLeft,Tab">Alt + Tab</button>

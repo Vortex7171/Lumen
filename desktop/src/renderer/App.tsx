@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Copy, Monitor, MonitorUp, Pencil, Plus, Settings2, Trash2, X } from "lucide-react";
+import { Copy, Monitor, MonitorUp, Pencil, Play, Plus, Settings2, Trash2, X } from "lucide-react";
 import lumenMark from "../../../lumen/static/lumen-mark.svg";
 
 type Page = "computers" | "host" | "settings";
@@ -126,7 +126,7 @@ export default function App() {
         {!settings || !host ? (
           <div className="empty"><p>Starting Lumen…</p><button className="btn" onClick={() => void refresh()}>Try again</button></div>
         ) : page === "computers" ? (
-          <Computers devices={devices} presence={presence} settings={settings} busy={busy} run={run} reload={refresh} openSettings={() => setPage("settings")} />
+          <Computers host={host} openHost={() => setPage("host")} setHost={setHost} notify={notify} devices={devices} presence={presence} settings={settings} busy={busy} run={run} reload={refresh} openSettings={() => setPage("settings")} />
         ) : page === "host" ? (
           <ThisComputer host={host} settings={settings} setHost={setHost} busy={busy} run={run} notify={notify} />
         ) : (
@@ -147,6 +147,10 @@ function Computers(props: {
   run: Run;
   reload: () => void;
   openSettings: () => void;
+  host: HostStatus;
+  setHost: (host: HostStatus) => void;
+  openHost: () => void;
+  notify: (text: string, error?: boolean) => void;
 }) {
   const [editing, setEditing] = useState<Device | "new" | null>(null);
   const [removing, setRemoving] = useState("");
@@ -188,57 +192,65 @@ function Computers(props: {
           <button className="btn" onClick={props.openSettings}>Set up a relay</button>
         </div>
       )}
-      {props.devices.length === 0 ? (
-        <div className="empty">
-          <h2>No computers yet</h2>
-          <p>Open Lumen on the computer you want to control, start hosting, then add its Host ID here.</p>
+      <div className="home">
+        <div className="home-main">
+          {props.devices.length === 0 ? (
+            <div className="empty">
+              <h2>No computers yet</h2>
+              <p>Open Lumen on the computer you want to control and start hosting. On the same network it shows up here by itself.</p>
+              <button className="btn" onClick={() => setEditing("new")}><Plus size={16} />Add by Host ID</button>
+            </div>
+          ) : (
+            <ul className="tiles">
+              {props.devices.map((device) => {
+                const state = props.presence[device.device_id] ?? "unknown";
+                return (
+                  <li key={device.device_id} className={"tile " + state}>
+                    <button className="screen" title={"Connect to " + device.name} onClick={() => void connect({ ...device, address: nearbyAddress(device) })}>
+                      <Play size={22} /><span>Connect</span>
+                    </button>
+                    <div className="tile-info">
+                      <div className="grow">
+                        <strong>{device.name}</strong>
+                        <span><i className={"dot " + state} />{PRESENCE[state]}</span>
+                      </div>
+                      {removing === device.device_id ? (
+                        <>
+                          <button className="btn btn-danger" disabled={props.busy} onClick={() => void remove(device)}>Remove</button>
+                          <button className="btn" onClick={() => setRemoving("")}>Keep</button>
+                        </>
+                      ) : (
+                        <>
+                          <button className="btn btn-icon btn-quiet" aria-label={"Edit " + device.name} title="Edit" onClick={() => setEditing(device)}><Pencil size={15} /></button>
+                          <button className="btn btn-icon btn-quiet" aria-label={"Remove " + device.name} title="Remove" onClick={() => setRemoving(device.device_id)}><Trash2 size={15} /></button>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {unsaved.length > 0 && (
+            <>
+              <h2>On your network</h2>
+              <ul className="list">
+                {unsaved.map((found) => (
+                  <li key={found.host_id} className="list-row">
+                    <div className="screen-glyph"><Monitor size={20} /></div>
+                    <div className="grow">
+                      <strong>{found.name}</strong>
+                      <span><i className="dot online" />{found.address}</span>
+                    </div>
+                    <button className="btn btn-primary" onClick={() => { setAdding(found); setEditing("new"); }}>Pair</button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
-      ) : (
-        <ul className="list">
-          {props.devices.map((device) => {
-            const state = props.presence[device.device_id] ?? "unknown";
-            return (
-              <li key={device.device_id} className="list-row">
-                <div className="screen-glyph"><Monitor size={20} /></div>
-                <div className="grow">
-                  <strong>{device.name}</strong>
-                  <span><i className={"dot " + state} />{PRESENCE[state]} · {device.address || "ID " + device.host_id}</span>
-                </div>
-                {removing === device.device_id ? (
-                  <>
-                    <span>Remove this computer?</span>
-                    <button className="btn btn-danger" disabled={props.busy} onClick={() => void remove(device)}>Remove</button>
-                    <button className="btn" onClick={() => setRemoving("")}>Keep</button>
-                  </>
-                ) : (
-                  <>
-                    <button className="btn btn-icon" aria-label={"Edit " + device.name} title="Edit" onClick={() => setEditing(device)}><Pencil size={15} /></button>
-                    <button className="btn btn-icon" aria-label={"Remove " + device.name} title="Remove" onClick={() => setRemoving(device.device_id)}><Trash2 size={15} /></button>
-                    <button className="btn btn-primary" onClick={() => void connect({ ...device, address: nearbyAddress(device) })}>Connect</button>
-                  </>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {unsaved.length > 0 && (
-        <>
-          <h2>On your network</h2>
-          <ul className="list">
-            {unsaved.map((found) => (
-              <li key={found.host_id} className="list-row">
-                <div className="screen-glyph"><Monitor size={20} /></div>
-                <div className="grow">
-                  <strong>{found.name}</strong>
-                  <span><i className="dot online" />{found.address}</span>
-                </div>
-                <button className="btn btn-primary" onClick={() => { setAdding(found); setEditing("new"); }}>Pair</button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+        <ShareCard {...props} />
+      </div>
       {editing && (
         <ComputerDialog
           device={editing === "new" ? null : editing}
@@ -259,6 +271,48 @@ function Computers(props: {
         />
       )}
     </>
+  );
+}
+
+function ShareCard(props: {
+  host: HostStatus;
+  settings: Settings;
+  busy: boolean;
+  run: Run;
+  setHost: (host: HostStatus) => void;
+  openHost: () => void;
+  notify: (text: string, error?: boolean) => void;
+}) {
+  const { host } = props;
+  const toggle = async () => {
+    const next = await props.run(() => api<HostStatus>("POST", host.running ? "host/stop" : "host/start"), host.running ? "Hosting stopped." : "Hosting started.");
+    if (next) props.setHost(next);
+  };
+  const copy = () =>
+    navigator.clipboard.writeText(`Lumen Host ID: ${host.host_id}\nPairing code: ${host.pairing_code}`)
+      .then(() => props.notify("Connection details copied."), () => props.notify("Clipboard is unavailable.", true));
+
+  return (
+    <aside className="share">
+      <h2>{props.settings.host_name || props.settings.default_host_name}</h2>
+      <p className="status-line"><i className={"dot " + (host.running ? "online" : "")} />{!host.running ? "Not shared" : host.viewers ? "Someone is connected" : "Ready for connections"}</p>
+      {host.running ? (
+        <>
+          <dl>
+            <dt>Host ID</dt><dd>{host.host_id}</dd>
+            <dt>Pairing code</dt><dd>{host.pairing_code}</dd>
+          </dl>
+          <button className="btn btn-primary" onClick={() => void copy()}><Copy size={14} />Copy both</button>
+          <button className="btn" onClick={props.openHost}>Paired devices and addresses</button>
+          <button className="btn btn-danger" disabled={props.busy} onClick={() => void toggle()}>Stop hosting</button>
+        </>
+      ) : (
+        <>
+          <p className="muted">Start hosting to control this computer from another one.</p>
+          <button className="btn btn-primary" disabled={props.busy} onClick={() => void toggle()}>Start hosting</button>
+        </>
+      )}
+    </aside>
   );
 }
 
@@ -434,6 +488,8 @@ function SettingsPage(props: { settings: Settings; busy: boolean; run: Run; onSa
         </div>
       </header>
 
+      <div className="settings-grid">
+      <UpdateSection run={props.run} />
       <StartupSection run={props.run} onStartOnBoot={async () => {
         if (props.settings.autostart_host) return;
         const next = await props.run(() => api<Settings>("PUT", "settings", { ...props.settings, autostart_host: true }));
@@ -498,6 +554,7 @@ function SettingsPage(props: { settings: Settings; busy: boolean; run: Run; onSa
       <Section title="Network port">
         <Field label="Host port" hint="Used for LAN connections. Default 47821."><input type="number" min={1024} max={65535} value={draft.host_port} onChange={(e) => set({ host_port: Number(e.target.value) })} /></Field>
       </Section>
+      </div>
     </form>
   );
 }
@@ -521,6 +578,47 @@ function StartupSection(props: { run: Run; onStartOnBoot: () => void }) {
       <Check checked={prefs.startOnBoot} onChange={(v) => void change({ startOnBoot: v })} label="Start Lumen when I log in" hint="Opens quietly in the tray and starts hosting." />
       <Check checked={prefs.closeToTray} onChange={(v) => void change({ closeToTray: v })} label="Keep running in the tray when I close the window" />
       <Check checked={prefs.notifications} onChange={(v) => void change({ notifications: v })} label="Notify me when someone connects or disconnects" />
+    </Section>
+  );
+}
+
+type Update = Awaited<ReturnType<Window["lumen"]["updates"]>>;
+
+function UpdateSection(props: { run: Run }) {
+  const [update, setUpdate] = useState<Update | null>(null);
+
+  useEffect(() => {
+    const poll = () => window.lumen.updates().then(setUpdate).catch(() => undefined);
+    void poll();
+    const id = window.setInterval(() => void poll(), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  if (!update) return null;
+  const text = {
+    idle: "", checking: "Checking…", latest: "You have the newest version.",
+    downloading: `Downloading ${update.version ?? ""}: ${update.percent ?? 0}%`,
+    ready: `Version ${update.version} is ready to install.`,
+    error: "Could not check: " + (update.message ?? "unknown error"),
+    manual: "This copy cannot update itself. Install the Setup .exe or .deb to get automatic updates."
+  }[update.state];
+  const act = async (action: "check" | "install") => {
+    const next = await props.run(() => window.lumen.updates(action));
+    if (next) setUpdate(next);
+  };
+
+  return (
+    <Section title="Updates" note={"You are on version " + update.current + "."}>
+      <p role="status">{text || "Lumen checks by itself every few hours."}</p>
+      <div className="actions">
+        {update.state === "ready" ? (
+          <button type="button" className="btn btn-primary" onClick={() => void act("install")}>Restart to update</button>
+        ) : update.state === "manual" ? (
+          <button type="button" className="btn" onClick={() => void props.run(() => window.lumen.openExternal("https://github.com/Vortex7171/Lumen/releases/latest"))}>Open downloads</button>
+        ) : (
+          <button type="button" className="btn" disabled={update.state === "checking" || update.state === "downloading"} onClick={() => void act("check")}>Check for updates</button>
+        )}
+      </div>
     </Section>
   );
 }
