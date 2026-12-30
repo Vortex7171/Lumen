@@ -564,24 +564,31 @@
     pendingMove = { event: "move", ...picturePoint(event) };
     if (!moveFrame) moveFrame = requestAnimationFrame(flushMove);
   });
+  // Mouse events, not pointer events: those report only the first button held, so a right click
+  // while the left is down (mining, then placing) would be lost.
+  const held = new Set();
   video.addEventListener("pointerdown", (event) => {
+    if (document.pointerLockElement !== video && !relative()) video.setPointerCapture(event.pointerId);
+  });
+  video.addEventListener("mousedown", (event) => {
     event.preventDefault();
     video.focus();
-    if (!controlling() || !BUTTONS[event.button]) return;
+    const button = BUTTONS[event.button];
+    if (!controlling() || !button) return;
     if (relative() && document.pointerLockElement !== video) {
       lockMouse();
       return;
     }
-    if (document.pointerLockElement !== video) {
-      video.setPointerCapture(event.pointerId);
-      pendingMove = { event: "move", ...picturePoint(event) };
-    }
+    if (document.pointerLockElement !== video) pendingMove = { event: "move", ...picturePoint(event) };
     flushMove();
-    sendInput({ event: "button", button: BUTTONS[event.button], down: true });
+    held.add(button);
+    sendInput({ event: "button", button, down: true });
   });
-  video.addEventListener("pointerup", (event) => {
+  window.addEventListener("mouseup", (event) => {
+    const button = BUTTONS[event.button];
+    if (!button || !held.delete(button)) return;
     flushMove();
-    if (BUTTONS[event.button]) sendInput({ event: "button", button: BUTTONS[event.button], down: false });
+    send({ event: "button", button, down: false });
   });
   video.addEventListener("contextmenu", (event) => event.preventDefault());
 

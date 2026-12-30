@@ -103,19 +103,36 @@ def _child_env() -> dict[str, str] | None:
     return env
 
 
-def _ffmpeg_executable() -> str | None:
-    system_ffmpeg = shutil.which("ffmpeg")
-    if system_ffmpeg:
-        return system_ffmpeg
+def ffmpeg_executables() -> list[str]:
+    """Every FFmpeg here, the system's first: it is the one built for this computer's GPU."""
+    found = [shutil.which("ffmpeg")]
     try:
         import imageio_ffmpeg
 
         candidate = imageio_ffmpeg.get_ffmpeg_exe()
-        if Path(candidate).is_file():
-            return candidate
+        found.append(candidate if Path(candidate).is_file() else None)
     except (ImportError, OSError, RuntimeError):
         pass
-    return None
+    return list(dict.fromkeys(path for path in found if path))
+
+
+def _ffmpeg_executable() -> str | None:
+    return next(iter(ffmpeg_executables()), None)
+
+
+def nvidia_hint(error: str) -> str:
+    """Why an NVIDIA card on Linux is not being used, in words the owner can act on."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    vendors = Path("/sys/class/drm").glob("card*/device/vendor")
+    if not any(path.read_text().strip() == "0x10de" for path in vendors):
+        return ""
+    if not Path("/proc/driver/nvidia/version").exists():
+        return "install the NVIDIA driver to use your graphics card"
+    if not shutil.which("ffmpeg"):
+        return "run 'sudo apt install ffmpeg' to use your graphics card"
+    reason = error.strip().splitlines()
+    return f"NVIDIA encoder failed: {reason[0][-140:]}" if reason else "NVIDIA encoder failed"
 
 
 def _compiled_encoders(executable: str) -> set[str]:

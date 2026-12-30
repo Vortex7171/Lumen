@@ -10,6 +10,8 @@ set -euo pipefail
 # An update keeps the address and port range chosen last time.
 TURN_MAX_PORT="${TURN_MAX_PORT:-$(sed -n 's/^max-port=//p' /etc/lumen/turnserver.conf 2>/dev/null || true)}"
 TURN_MAX_PORT="${TURN_MAX_PORT:-49660}"
+TURN_MIN_PORT="${TURN_MIN_PORT:-$(sed -n 's/^min-port=//p' /etc/lumen/turnserver.conf 2>/dev/null || true)}"
+TURN_MIN_PORT="${TURN_MIN_PORT:-49160}"
 PUBLIC_IP="${PUBLIC_IP:-$(sed -n 's/^TURN_HOST=//p' /etc/lumen/relay.env 2>/dev/null || true)}"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -63,7 +65,7 @@ fingerprint
 use-auth-secret
 static-auth-secret=$SECRET
 realm=lumen
-min-port=49160
+min-port=$TURN_MIN_PORT
 max-port=$TURN_MAX_PORT
 # One thread per CPU core (the default) exceeds the thread limit of many VPS containers.
 relay-threads=2
@@ -137,7 +139,7 @@ Lumen relay is running.
   In Lumen on BOTH computers: Settings > My own relay > http://$PUBLIC_IP:8787
 
 Open these ports in your VPS firewall:
-  TCP 8787, TCP+UDP 3478, UDP 49160-$TURN_MAX_PORT
+  TCP 8787, TCP+UDP 3478, UDP $TURN_MIN_PORT-$TURN_MAX_PORT
 
 Sessions are encrypted end to end between your computers. HTTPS is only needed for the browser viewer.
 DONE

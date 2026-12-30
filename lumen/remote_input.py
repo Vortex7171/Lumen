@@ -32,6 +32,7 @@ KEYS = {
     "NumpadDivide": "divide", "NumpadDecimal": "decimal",
 }
 BUTTONS = {"left", "middle", "right"}
+X11_BUTTONS = {"left": 1, "middle": 2, "right": 3}
 # Windows keys that need the "extended" flag, or games take them for their numpad twins.
 EXTENDED_KEYS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5}
 
@@ -150,10 +151,10 @@ class InputController:
             button = payload["button"]
             if payload.get("down"):
                 self.held_buttons.add(button)
-                gui.mouseDown(button=button)
+                self._button(button, True)
             else:
                 self.held_buttons.discard(button)
-                gui.mouseUp(button=button)
+                self._button(button, False)
         elif event == "wheel":
             dx, dy = _delta(payload.get("dx", 0), 10), _delta(payload.get("dy", 0), 10)
             if sys.platform == "win32":
@@ -163,6 +164,13 @@ class InputController:
                     ctypes.windll.user32.mouse_event(0x0800, 0, 0, dy * 120, 0)
                 if dx:
                     ctypes.windll.user32.mouse_event(0x1000, 0, 0, dx * 120, 0)
+            elif pointer := self._x11_pointer():
+                # X11 scrolls with buttons 4/5 (up/down) and 6/7 (left/right).
+                for amount, positive, negative in ((dy, 4, 5), (dx, 7, 6)):
+                    for _ in range(abs(amount)):
+                        number = positive if amount > 0 else negative
+                        pointer.button(number, True)
+                        pointer.button(number, False)
             else:
                 if dy:
                     gui.scroll(dy)
@@ -176,6 +184,14 @@ class InputController:
             else:
                 self.held_keys.discard(key)
                 self._key(key, False)
+
+    def _button(self, button: str, down: bool) -> None:
+        # pyautogui moves the pointer before every click on Linux, so go to XTest directly there.
+        if pointer := self._x11_pointer():
+            pointer.button(X11_BUTTONS[button], down)
+            return
+        gui = self._gui()
+        (gui.mouseDown if down else gui.mouseUp)(button=button)
 
     def _key(self, key: str, down: bool) -> None:
         if sys.platform == "win32" and self._native:
@@ -209,7 +225,7 @@ class InputController:
                 self._key(key, False)
                 self.held_keys.discard(key)
             if button:
-                self._gui().mouseUp(button=button)
+                self._button(button, False)
                 self.held_buttons.discard(button)
         except Exception:
             logger.debug("Could not release input", exc_info=True)

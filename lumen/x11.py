@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-from ctypes import POINTER, c_char_p, c_int, c_short, c_ulong, c_ushort, c_void_p
+from ctypes import POINTER, c_char_p, c_int, c_short, c_uint, c_ulong, c_ushort, c_void_p
 
 
 class _CursorImage(ctypes.Structure):
@@ -33,6 +33,7 @@ class X11Pointer:
         self.x11.XFlush.argtypes = [c_void_p]
         self.x11.XFree.argtypes = [c_void_p]
         self.xtst.XTestFakeRelativeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_ulong]
+        self.xtst.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
         self.display = self.x11.XOpenDisplay(None)
         if not self.display:
             raise OSError("No X11 display")
@@ -49,6 +50,11 @@ class X11Pointer:
     def move(self, dx: int, dy: int) -> None:
         """Real relative motion, which is what games reading the mouse expect."""
         self.xtst.XTestFakeRelativeMotionEvent(self.display, dx, dy, 0)
+        self.x11.XFlush(self.display)
+
+    def button(self, number: int, down: bool) -> None:
+        """Press or release without moving: a positioned click reads as a wild swing in games."""
+        self.xtst.XTestFakeButtonEvent(self.display, number, int(down), 0)
         self.x11.XFlush(self.display)
 
     def cursor_hidden(self) -> bool:

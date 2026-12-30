@@ -71,9 +71,9 @@ class NativeVideo:
 
 def create_native_video(settings, preferred: str = "auto") -> NativeVideo | None:
     """The fastest capture and encoder pair that works on this computer, or None."""
-    executable = capture._ffmpeg_executable()
+    executables = capture.ffmpeg_executables()
     system = platform.system().lower()
-    if not executable or system not in {"windows", "linux"}:
+    if not executables or system not in {"windows", "linux"}:
         return None
     if system == "linux" and not os.getenv("DISPLAY"):
         return None
@@ -85,9 +85,11 @@ def create_native_video(settings, preferred: str = "auto") -> NativeVideo | None
     order = ["nvenc", "qsv", "amf"] if system == "windows" else ["nvenc", "vaapi", "qsv"]
     preferred = (preferred or "auto").lower()
     candidates = [*order, "software"] if preferred == "auto" else [preferred]
-    compiled = capture._compiled_encoders(executable)
-    for encoder in candidates:
-        if encoder not in compiled:
+    compiled = {executable: capture._compiled_encoders(executable) for executable in executables}
+    nvenc_error = ""
+    # Every FFmpeg is tried for a GPU encoder before settling for the processor.
+    for encoder, executable in ((e, x) for e in candidates for x in executables):
+        if encoder not in compiled[executable]:
             continue
         # NVIDIA and AMD can take Windows' captured frames without them leaving the card.
         gpu_frames = system == "windows" and encoder in {"nvenc", "amf"} and monitor["width"] <= settings.max_width
@@ -101,9 +103,15 @@ def create_native_video(settings, preferred: str = "auto") -> NativeVideo | None
             except (OSError, subprocess.TimeoutExpired):
                 continue
             if result.returncode == 0:
-                logger.info("Using %s with direct capture (zero copy: %s)", encoder, zero_copy)
-                return NativeVideo(executable, encoder, zero_copy, monitors, settings)
-            logger.info("Direct capture with %s failed: %s", encoder, result.stderr.decode(errors="replace")[-300:])
+                logger.info("Using %s with direct capture from %s (zero copy: %s)", encoder, executable, zero_copy)
+                video = NativeVideo(executable, encoder, zero_copy, monitors, settings)
+                if encoder == "software" and preferred == "auto" and (hint := capture.nvidia_hint(nvenc_error)):
+                    video.encoder += f" ({hint})"
+                return video
+            error = result.stderr.decode(errors="replace")
+            if encoder == "nvenc":
+                nvenc_error = error
+            logger.info("Direct capture with %s failed: %s", encoder, error[-300:])
     return None
 
 

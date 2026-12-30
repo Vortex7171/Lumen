@@ -1,6 +1,6 @@
 {
   "name": "lumen-desktop",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "type": "module",
   "description": "Lumen remote desktop client",
@@ -75,6 +75,11 @@
       "category": "Network",
       "icon": "resources/lumen-icon-512.png",
       "maintainer": "Vortex7171 <Vortex7171@users.noreply.github.com>"
+    },
+    "deb": {
+      "recommends": [
+        "ffmpeg"
+      ]
     },
     "mac": {
       "target": [
