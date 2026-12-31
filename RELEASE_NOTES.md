@@ -14,9 +14,11 @@ Sharing a Linux screen needs an X11 session (not Wayland). Clipboard transfer on
 
 ## Fixed in 0.9.1
 
+- Direct connections: the desktop viewer now sends its real network addresses, including IPv6, which helps hole punching.
+- The relay now accepts connections over IPv6 as well as IPv4.
 - Linux host: clicking or scrolling in a game no longer spins the camera.
 - Pressing a second mouse button while one is held (such as right click while mining) now works.
 - Linux host with an NVIDIA card: every FFmpeg is now tried before falling back to software encoding, and the encoder name says what is missing. Run `sudo apt install ffmpeg` on the computer being controlled.
 - Relay installer keeps your starting port (`min-port`) when you update.
 
-Update both computers.
+Update both computers and your relay.

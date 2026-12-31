@@ -429,6 +429,10 @@ ipcMain.handle("lumen:updates", (_event, action?: string) => {
 
 Menu.setApplicationMenu(null);
 
+// Chromium swaps local addresses (IPv6 included) for .local names, which the other computer often
+// cannot resolve, so it has nothing to punch towards. Sessions are paired, so send the real ones.
+app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
+
 // A second launch just brings the running copy forward.
 const primary = app.requestSingleInstanceLock();
 if (!primary) app.quit();

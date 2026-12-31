@@ -340,7 +340,8 @@ def run_relay(host: str = "0.0.0.0", port: int = 8787) -> None:
     trust_proxy = os.getenv("TRUST_PROXY", "0") == "1"
     uvicorn.run(
         create_relay_app(),
-        host=host,
+        # An empty host listens on IPv4 and IPv6; 0.0.0.0 would be IPv4 only.
+        host="" if host == "0.0.0.0" else host,
         port=port,
         log_level="info",
         proxy_headers=trust_proxy,

@@ -9,7 +9,10 @@ class Pointer:
         self.calls.append((number, down))
 
 
-def test_clicks_and_scroll_never_move_the_pointer():
+def test_clicks_and_scroll_never_move_the_pointer(monkeypatch):
+    # The X11 path, on every CI runner: on Windows this would send real input instead.
+    monkeypatch.setattr("sys.platform", "linux")
+
     class Gui:  # any pyautogui mouse call would fail the test
         pass
 
